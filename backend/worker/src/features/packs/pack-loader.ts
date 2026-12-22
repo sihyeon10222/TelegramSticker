@@ -9,8 +9,10 @@ import { digest } from '../../platform/digest.ts';
 
 export function createPackLoader(name: string, refresh: boolean, upstream: TelegramClient, cache: RequestCache, diagnostics: RequestDiagnostics) {
   return async (force = false): Promise<StoredPack> => {
-    const cached = await cache.get(`packs/${name}`);
-    if (cached && !refresh && !force) return await cached.json() as StoredPack;
+    if (!refresh && !force) {
+      const cached = await cache.get(`packs/${name}`);
+      if (cached) return await cached.json() as StoredPack;
+    }
     const result = await upstream('getStickerSet', { name });
     diagnostics.stage = 'pack_validation';
     if (!boundedString(result.name, 64) || !namePattern.test(result.name) || result.name.toLowerCase() !== name ||

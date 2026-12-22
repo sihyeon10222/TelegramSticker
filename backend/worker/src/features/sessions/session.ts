@@ -27,7 +27,8 @@ export async function validSession(request: Request, secret: string): Promise<bo
   const match = /^Bearer (sb1\.([0-9]{10})\.[0-9a-f-]{36})\.([0-9a-f]{64})$/.exec(value);
   if (!match) return false;
   const remaining = Number(match[2]) - Math.floor(Date.now() / 1000);
-  if (remaining <= 0 || remaining > 3600) return false;
+  // Issuing and validating machines may disagree by a moment about the current second.
+  if (remaining <= 0 || remaining > 3660) return false;
   const signature = Uint8Array.from(match[3].match(/../g)!, byte => parseInt(byte, 16));
   return crypto.subtle.verify('HMAC', await sessionKey(secret), signature, new TextEncoder().encode(match[1]));
 }

@@ -31,7 +31,12 @@ export async function streamAsset(response: Response, thumbnail: boolean, format
           const result = await Promise.race([reader.read(), new Promise<never>((_, reject) => {
             timer = setTimeout(() => reject(new Error('stream_timeout')), 30_000);
           })]);
-          if (result.done) { controller.close(); reader.releaseLock(); return; }
+          if (result.done) {
+            // A short body must fail here, or it would be cached for a day as a valid file.
+            // A compressed transfer declares its encoded length, which cannot be compared.
+            if (declared && !response.headers.get('content-encoding') && length !== Number(declared)) throw new Error('truncated_upstream');
+            controller.close(); reader.releaseLock(); return;
+          }
           length += result.value.byteLength;
           if (length > MAX_FILE_BYTES || (!thumbnail && format === 'animated' && length > 64 * 1024)) throw new Error('file_too_large');
           controller.enqueue(result.value);

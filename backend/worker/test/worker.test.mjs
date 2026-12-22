@@ -15,7 +15,9 @@ function setup(options = {}) {
     ASSET_LIMIT: { limit: async () => ({ success: options.allowed !== false }) } };
   const context = { waitUntil(p) { pending.push(p); } };
   const handler = createHandler({
-    cache: { async match(key) { return stored.get(key.url)?.clone(); }, async put(key, value) { stored.set(key.url, value.clone()); } },
+    cache: { async match(key) { return stored.get(key.url)?.clone(); }, 
+      // Like the Cache API, store only a body that arrived completely.
+      async put(key, value) { const body = await value.arrayBuffer(); stored.set(key.url, new Response(body, value)); } },
     fetch: async (url, init) => {
       calls.push({ url: String(url), init });
       if (options.fetch) return options.fetch(String(url), init);
@@ -184,4 +186,27 @@ test('streamed size overflow after a valid prefix fails the body without forward
   } });
   const response = await app.get(await assetPath(app)); assert.equal(response.status, 200);
   await assert.rejects(response.arrayBuffer(), /file_too_large/);
+});
+
+test('a truncated upstream file fails instead of being cached as complete', async () => {
+  const app = setup({ headers: { 'content-length': String(png.length + 5) } });
+  const path = await assetPath(app);
+  const response = await app.get(path);
+  await assert.rejects(response.arrayBuffer());
+  const calls = app.calls.length;
+  await (await app.get(path)).arrayBuffer().catch(() => {});
+  assert.ok(app.calls.length > calls, 'the truncated body must not be served from the cache');
+  const encoded = setup({ headers: { 'content-length': '4', 'content-encoding': 'identity' } });
+  assert.equal((await (await encoded.get(await assetPath(encoded))).arrayBuffer()).byteLength, png.length);
+});
+test('a session issued by a slightly faster clock is accepted, a longer one is not', async () => {
+  const { issueSession, validSession } = await import('../src/features/sessions/session.ts');
+  const now = Date.now;
+  const issuedAhead = async (seconds) => {
+    Date.now = () => now() + seconds * 1000;
+    try { return await issueSession(access); } finally { Date.now = now; }
+  };
+  const check = async ({ token: value }) => validSession(new Request('https://service.example/', { headers: { authorization: `Bearer ${value}` } }), access);
+  assert.equal(await check(await issuedAhead(2)), true);
+  assert.equal(await check(await issuedAhead(300)), false);
 });
