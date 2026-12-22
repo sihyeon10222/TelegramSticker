@@ -89,16 +89,25 @@ final class StickerGridPage: UIView, UICollectionViewDataSource, UICollectionVie
 
     var position: GridPosition {
         if let requested, requested.offset == grid.contentOffset.y { return requested.position }
-        return layout.position(at: grid.contentOffset.y)
+        return named(layout.position(at: grid.contentOffset.y))
     }
 
     private func remember(_ position: GridPosition) {
-        requested = position.anchor == nil ? nil : (position, grid.contentOffset.y)
+        requested = position.anchor == nil ? nil : (named(position), grid.contentOffset.y)
+    }
+
+    /// Adds the sticker to a place that only has numbers.
+    private func named(_ position: GridPosition) -> GridPosition {
+        guard let anchor = position.anchor, anchor.stickerID == nil else { return position }
+        var position = position
+        position.anchor?.stickerID = sticker(at: IndexPath(item: anchor.item, section: anchor.section))?.id
+        return position
     }
 
     /// The page must be laid out.
     func scroll(to position: GridPosition) {
         isScrolling = false
+        let position = GridPosition(offset: position.offset, anchor: position.anchor?.found(in: sections))
         grid.setContentOffset(CGPoint(x: 0, y: layout.offset(for: position)), animated: false)
         remember(position)
     }
@@ -122,9 +131,11 @@ final class StickerGridPage: UIView, UICollectionViewDataSource, UICollectionVie
 
     /// Fills a page that is still outside the viewport.
     func open(_ sections: [[Sticker]], emptyText: String, at position: GridPosition) {
+        // The grid may still be gliding through the list it showed last.
+        stopScrolling()
         self.sections = sections
         copiedID = nil
-        isScrolling = false
+        let position = GridPosition(offset: position.offset, anchor: position.anchor?.found(in: sections))
         updateEmptyText(emptyText)
         grid.reloadData()
         // Measure without creating the top-of-pack cells before restoring Y.
@@ -200,6 +211,8 @@ final class StickerGridPage: UIView, UICollectionViewDataSource, UICollectionVie
         guard let cell = cell as? StickerCell else { return }
         cell.resumePlayback()
         if let sticker = sticker(at: indexPath) {
+            // A cell that only left the screen for a moment comes back as it was.
+            cell.setCopied(sticker.id == copiedID, animated: false)
             loadPlayback(for: sticker, in: cell)
             loadPoster(for: sticker, in: cell)
         }

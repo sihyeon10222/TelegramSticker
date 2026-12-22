@@ -14,7 +14,8 @@ extension KeyboardViewController {
             page.update(self.state.sections(for: self.state.selection), emptyText: self.emptyText(for: self.state.selection),
                         animated: animated)
             page.markCopied(self.state.lastCopiedID)
-            self.strip.show(self.state.tabs, selected: self.state.selection)
+            // While a page settles, the tabs already belong to the next list.
+            self.strip.show(self.state.tabs, selected: self.pager.phase.destination ?? self.state.selection)
             self.updateMenus()
             self.view.setNeedsLayout()
         }
@@ -48,6 +49,12 @@ extension KeyboardViewController {
         clearCopied()
         applySelection()
         toast.hide()
+        resumeAfterMemoryWarning()
+    }
+
+    /// Only when the user goes on, so a keyboard that is still short of memory does not start again by itself.
+    private func resumeAfterMemoryWarning() {
+        if playbackSuspensions.remove(.memoryWarning) != nil { updatePlaybackState() }
     }
 
     func updatePlaybackState() { pager.setPlaybackPaused(!playbackSuspensions.isEmpty) }
@@ -57,7 +64,7 @@ extension KeyboardViewController: PackPagerDelegate {
     /// A tapped tab opens with the same page movement as a swipe, toward the tab's side.
     func slideToList(_ id: KeyboardSelection) {
         guard pager.phase.destination != id else { return }
-        pager.finish()
+        pager.finishKeepingMotion()
         let lists = state.tabs.map(\.selection)
         // Ending the last turn may have shown a newer library without this pack.
         guard let next = lists.firstIndex(of: id) else { return }
@@ -69,6 +76,7 @@ extension KeyboardViewController: PackPagerDelegate {
             KeyboardMotion.crossFade(pager) {
                 self.selectList(id)
                 self.pager.current.layOutCells()
+                self.pager.current.prepareVisiblePosters()
             }
             // Opening the list ended any scroll that a newer library was waiting for.
             applyPendingLibraryIfPossible()
@@ -102,20 +110,27 @@ extension KeyboardViewController: PackPagerDelegate {
     }
 
     func pager(_ pager: PackPager, animateSettlingCommitting commits: Bool) {
-        strip.placeHighlight()
+        strip.settleHighlight()
         if commits { strip.revealSelected() }
+    }
+
+    func pagerFinishesWithoutTravel(_ pager: PackPager) {
+        // The highlight sits outside the pager and has to fade along.
+        KeyboardMotion.crossFade(contentStack) {
+            pager.finish()
+            self.view.layoutIfNeeded()
+        }
     }
 
     func pager(_ pager: PackPager, willReplace page: StickerGridPage) { state.savePosition(page.position) }
 
     func pager(_ pager: PackPager, didTurnTo target: KeyboardSelection) {
-        strip.setNeedsReveal()
         // Persisted on release; do not overwrite a newer host's selection.
         showList(target)
     }
 
-    func pagerDidFinishTurning(_ pager: PackPager) {
-        UIView.performWithoutAnimation { strip.stopHighlight() }
+    func pagerDidFinishTurning(_ pager: PackPager, rest: PageSpring?) {
+        UIView.performWithoutAnimation { strip.stopHighlight(rest: rest) }
         updatePlaybackState()
         applyPendingLibraryIfPossible()
     }
@@ -124,7 +139,7 @@ extension KeyboardViewController: PackPagerDelegate {
 extension KeyboardViewController: StickerGridPageDelegate {
     func gridPage(_ page: StickerGridPage, didPick sticker: Sticker, asPNG: Bool) {
         // Tapped while its page was still sliding in: finish the page first.
-        if page !== pager.current, pager.phase.destination != nil { pager.finish() }
+        if page !== pager.current, pager.phase.destination != nil { pager.finishKeepingMotion() }
         guard page === pager.current else { return }
         copySticker(sticker, asPNG: asPNG)
     }
@@ -132,6 +147,7 @@ extension KeyboardViewController: StickerGridPageDelegate {
     func gridPageDidStopScrolling(_ page: StickerGridPage) {
         guard page === pager.current else { return }
         state.savePosition(page.position)
+        resumeAfterMemoryWarning()
         applyPendingLibraryIfPossible()
     }
 

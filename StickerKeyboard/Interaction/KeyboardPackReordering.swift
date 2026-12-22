@@ -13,20 +13,31 @@ extension KeyboardViewController: PackTabStripDelegate {
     }
 
     func tabStrip(_ strip: PackTabStrip, didDragPackCommitting commit: Bool) {
+        // Held and let go in the same place.
+        guard state.isMovingPack else { return }
+        state.savePosition(pager.current.position)
         let saved = state.finishPackMove(commit: commit)
-        applySelection()
+        applyNewOrder()
         if saved { showMessage("키보드 팩 순서를 변경했어요.") }
     }
 
     func tabStripDidFinishDrag(_ strip: PackTabStrip) { applyPendingLibraryIfPossible() }
 
     func tabStrip(_ strip: PackTabStrip, movePack id: String, by offset: Int) {
+        state.savePosition(pager.current.position)
         guard state.movePack(id, offset: offset) else { return }
         KeyboardMotion.crossFade(strip) {
-            self.applySelection()
+            self.applyNewOrder()
             self.view.layoutIfNeeded()
         }
         showMessage("키보드 팩 순서를 변경했어요.")
+    }
+
+    /// The list of all packs changes its order too. Stay at the sticker that was in view.
+    private func applyNewOrder() {
+        applySelection()
+        pendingScrollRestoration = true
+        restoreScrollPositionIfNeeded()
     }
 
     func updateMenus() {
@@ -54,9 +65,10 @@ extension KeyboardViewController: PackTabStripDelegate {
         UIAction(title: "앱의 팩 순서로 되돌리기", image: UIImage(systemName: "arrow.counterclockwise")) { [weak self] _ in
             guard let self else { return }
             self.pager.finish()
+            self.state.savePosition(self.pager.current.position)
             self.state.resetPackOrder()
             KeyboardMotion.crossFade(self.contentStack) {
-                self.applySelection()
+                self.applyNewOrder()
                 self.strip.setNeedsReveal()
                 self.view.layoutIfNeeded()
             }

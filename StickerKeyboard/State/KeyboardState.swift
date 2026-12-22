@@ -78,15 +78,17 @@ final class KeyboardState {
 
     // MARK: Preferences
 
-    func applyAppResetIfNeeded() {
+    @discardableResult
+    func applyAppResetIfNeeded() -> Bool {
         guard let epoch = UserDefaults(suiteName: LibraryReader.appGroup)?.string(forKey: "appResetEpoch"),
-              defaults.string(forKey: "appliedResetEpoch") != epoch else { return }
+              defaults.string(forKey: "appliedResetEpoch") != epoch else { return false }
         recent.clear()
         packOrder.reset()
         scroll.reset()
         persistSelection(.all)
         select(.all)
         defaults.set(epoch, forKey: "appliedResetEpoch")
+        return true
     }
 
     @discardableResult
@@ -106,8 +108,11 @@ final class KeyboardState {
         let contents: LibraryContents
         let allowPruning: Bool
         if let cached = cache.contents {
-            contents = cached
-            allowPruning = false
+            // The app may have changed the packs while the keyboard was away. An unchanged library
+            // costs one small file. With warnings every pack would be read again; that waits.
+            let fresh = cached.snapshot.warnings.isEmpty ? try? LibraryReader.shared().contents(reusing: cached) : nil
+            contents = fresh ?? cached
+            allowPruning = contents.snapshot.revision != cached.snapshot.revision
         } else {
             // A failed first read must fall back to reloadLibrary's off-main
             // retry, including when viewWillAppear follows viewDidLoad.
@@ -197,6 +202,8 @@ final class KeyboardState {
         let pack = packs.remove(at: source)
         packs.insert(pack, at: target)
     }
+
+    var isMovingPack: Bool { packsBeforeMove != nil }
 
     /// Returns whether a new order was saved.
     @discardableResult

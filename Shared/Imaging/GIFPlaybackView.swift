@@ -70,17 +70,21 @@ final class GIFPlaybackView: UIImageView {
     /// A cell can still have a window while its page is hidden or translated offscreen.
     var isPlaybackVisible: Bool {
         guard let window, !bounds.isEmpty else { return false }
-        var visible = convert(bounds, to: window).intersection(window.bounds)
+        var visible = convert(bounds, to: window)
+        // A page that slides away already has its last place, but is still on screen until it gets there.
+        var isSliding = false
         var ancestor: UIView? = self
         while let view = ancestor {
             guard !view.isHidden, view.alpha > 0.01 else { return false }
+            isSliding = isSliding || view.layer.animationKeys()?.contains { $0.hasPrefix("transform") } == true
+            if isSliding { ancestor = view.superview; continue }
             if view.clipsToBounds {
                 visible = visible.intersection(view.convert(view.bounds, to: window))
             }
             guard !visible.isNull, !visible.isEmpty else { return false }
             ancestor = view.superview
         }
-        return true
+        return isSliding || visible.intersects(window.bounds)
     }
 
     fileprivate func tick(_ time: Double) {

@@ -46,6 +46,25 @@ struct StickerGridPageTests {
         #expect(page.position == place)
     }
 
+    /// Packs before the one in view can move or disappear while the list is open or saved.
+    @Test func aSavedPlaceFollowsItsStickerToAnotherSection() throws {
+        let a = stickers("a", 60), b = stickers("b", 60), c = stickers("c", 60)
+        let page = page(width: 430, [a, b, c])
+        // Saved by an older version, without the sticker.
+        page.scroll(to: GridPosition(offset: 0, anchor: .init(section: 1, item: 14, rows: 0)))
+        let place = page.position, anchor = try #require(place.anchor), id = try #require(anchor.stickerID)
+        #expect(id == "b.14")
+        #expect(anchor.found(in: [a, b, c]) == anchor)
+        let moved = anchor.found(in: [c, a, b])
+        #expect(moved.section == 2 && moved.item == anchor.item)
+        // The sticker is gone: stay in its pack. The pack is gone: keep the numbers.
+        #expect(anchor.found(in: [Array(b.prefix(3))]).section == 0)
+        #expect(anchor.found(in: [Array(b.prefix(3))]).item == 2)
+        #expect(anchor.found(in: [a, c]) == anchor)
+        page.open([c, a, b], emptyText: "", at: place)
+        #expect(page.position.anchor?.stickerID == id && page.position.anchor?.section == 2)
+    }
+
     @Test func openedPageShowsTheSavedPlaceFromAnotherWidth() throws {
         let wide = page(width: 760, [stickers("a", 600)])
         wide.scroll(to: GridPosition(offset: 1_500))

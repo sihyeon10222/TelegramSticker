@@ -62,8 +62,10 @@ final class KeyboardToast: UIView {
         guard !persistent else { return }
         expiry = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(3)) } catch { return }
-            self?.onExpire?()
-            self?.hide()
+            // The wait can end in the same moment as the next message arrives.
+            guard let self, !Task.isCancelled else { return }
+            self.onExpire?()
+            self.hide()
         }
     }
 

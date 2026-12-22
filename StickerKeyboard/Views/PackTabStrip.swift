@@ -37,8 +37,12 @@ final class PackTabStrip: UIScrollView, UIScrollViewDelegate, UIGestureRecognize
     private var selected: KeyboardSelection?
     private var needsReveal = true
     private var lastWidth: CGFloat = 0
+    /// How far the highlight had to go when the last page turn started to settle.
+    private var highlightTravel: CGFloat = 0
     private var drag: Drag?
     private var dragScrolling: CADisplayLink?
+    /// A tab that was let go and is still on its way to its slot.
+    private var landing: (button: PackTabButton, preview: UIView)?
 
     private var buttons: [PackTabButton] { stack.arrangedSubviews.compactMap { $0 as? PackTabButton } }
     private var packButtons: [PackTabButton] { buttons.filter { $0.packID != nil } }
@@ -189,9 +193,26 @@ final class PackTabStrip: UIScrollView, UIScrollViewDelegate, UIGestureRecognize
         highlight.frame = frame
     }
 
-    func stopHighlight() {
-        highlight.layer.removeAllAnimations()
+    /// Call inside the animation that ends a page turn.
+    func settleHighlight() {
+        let start = highlight.center.x
         placeHighlight()
+        highlightTravel = start - highlight.center.x
+    }
+
+    /// - Parameter rest: lets the highlight finish its way while it already follows the next page.
+    func stopHighlight(rest: PageSpring?) {
+        guard let rest else {
+            highlight.layer.removeAllAnimations()
+            placeHighlight()
+            highlightTravel = 0
+            return
+        }
+        // Between tabs without a spring: a finger was holding it there.
+        let held = highlight.center.x
+        placeHighlight()
+        rest.playRest(of: highlightTravel == 0 ? held - highlight.center.x : highlightTravel, on: highlight.layer)
+        highlightTravel = 0
     }
 
     /// Follows the finger while a page is dragged.
@@ -211,13 +232,15 @@ final class PackTabStrip: UIScrollView, UIScrollViewDelegate, UIGestureRecognize
             needsReveal = true
         }
         guard needsReveal, frame(of: selected) != nil else { return }
-        needsReveal = false
+        // Someone who is looking for another tab must not be pulled back.
+        guard !isDragging, !isDecelerating else { needsReveal = false; return }
         revealSelected()
     }
 
     /// Call inside an animation block to scroll the strip along with the highlight.
     func revealSelected() {
         guard let rect = frame(of: selected) else { return }
+        needsReveal = false
         let minimum = contentOffset.x + 4
         let maximum = contentOffset.x + bounds.width - 4
         if rect.minX < minimum || rect.maxX > maximum {
@@ -282,8 +305,11 @@ final class PackTabStrip: UIScrollView, UIScrollViewDelegate, UIGestureRecognize
     }
 
     private func beginDrag() {
+        // Picked up again before it landed: its button is still hidden.
+        let isLanding = landing != nil
+        endLanding()
         guard let button = pack(at: reorder.location(in: stack)), let liftContainer,
-              let preview = button.snapshotView(afterScreenUpdates: false) else { return }
+              let preview = button.snapshotView(afterScreenUpdates: isLanding) else { return }
         stripDelegate?.tabStripWillDragPack(self)
         preview.frame = button.convert(button.bounds, to: liftContainer)
         preview.isUserInteractionEnabled = false
@@ -363,7 +389,9 @@ final class PackTabStrip: UIScrollView, UIScrollViewDelegate, UIGestureRecognize
             button.alpha = 1
             return
         }
-        button.alpha = 0
+        // Not zero: UIKit would stop sending it touches.
+        button.alpha = 0.02
+        landing = (button, preview)
         let slot = button.convert(CGPoint(x: button.bounds.midX, y: button.bounds.midY), to: liftContainer)
         KeyboardMotion.spring(0.35, bounce: 0.15) {
             preview.transform = .identity
@@ -371,9 +399,14 @@ final class PackTabStrip: UIScrollView, UIScrollViewDelegate, UIGestureRecognize
             preview.backgroundColor = .clear
             preview.layer.shadowOpacity = 0
             self.placeHighlight()
-        } completion: { _ in
-            button.alpha = 1
-            preview.removeFromSuperview()
+        } completion: { [weak self] _ in
+            if self?.landing?.preview === preview { self?.endLanding() } else { preview.removeFromSuperview() }
         }
+    }
+
+    private func endLanding() {
+        landing?.preview.removeFromSuperview()
+        landing?.button.alpha = 1
+        landing = nil
     }
 }

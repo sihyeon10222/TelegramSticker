@@ -150,7 +150,7 @@ final class KeyboardViewController: UIInputViewController {
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         beginPresentationPreparation()
-        state.applyAppResetIfNeeded()
+        let wasReset = state.applyAppResetIfNeeded()
         presentationActive = true
         pager.isActive = true
         strip.loadsPosters = true
@@ -163,7 +163,7 @@ final class KeyboardViewController: UIInputViewController {
             pager.finish()
             strip.setNeedsReveal()
             updateContentMetrics()
-            let preferencesChanged = state.reloadPreferences()
+            let preferencesChanged = state.reloadPreferences() || wasReset
             let libraryChanged = restoreInitialLibrary()
             if !libraryChanged {
                 if preferencesChanged { state.restorePackOrder() }

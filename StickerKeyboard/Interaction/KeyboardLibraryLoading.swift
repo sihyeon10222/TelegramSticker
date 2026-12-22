@@ -41,20 +41,23 @@ extension KeyboardViewController {
         let previousSelection = state.selection
         let previousPosition = pager.current.position
         let shouldSaveOffset = state.libraryRevision != nil && !pendingScrollRestoration
+        // An initial loading surface has no meaningful offset to persist.
+        if shouldSaveOffset { state.savePosition(previousPosition, for: previousSelection) }
         let changed = state.acceptLibrary(contents)
         // The first off-main check usually confirms the library already shown.
         // Keep its cells, GIF playback and scroll position intact in that case.
         guard changed else { return }
-        // An initial loading surface has no meaningful offset to persist.
-        if shouldSaveOffset {
-            state.savePosition(previousPosition, for: previousSelection)
-        }
         releaseStaleImages()
         let display = {
             self.applySelection()
             if self.state.stickerCount == 0 { self.finishFirstPosterMeasurement(outcome: "emptySelection") }
             self.pendingScrollRestoration = true
             self.restoreScrollPositionIfNeeded()
+            // The files have new names, so no picture is in memory. Fade from the old ones to the
+            // new ones, not to an empty grid.
+            self.pager.current.prepareVisiblePosters()
+            self.strip.layOutTabs()
+            self.strip.prepareFirstPosters()
         }
         guard presentationActive, !preparingPresentation else { display(); return }
         KeyboardMotion.crossFade(contentStack) {
