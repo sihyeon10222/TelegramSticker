@@ -14,18 +14,8 @@ struct InstalledStickerCell: View {
             .clipShape(.rect(cornerRadius: 8))
             .modifier(StickerCopyFeedback(generation: copyGeneration))
             .opacity(selected == false ? 0.6 : 1)
-            .overlay(alignment: .bottomTrailing) {
-                if let selected {
-                    Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                        .font(.title3.weight(.medium))
-                        .symbolRenderingMode(.palette)
-                        .foregroundStyle(selected ? .white : .white.opacity(0.9), selected ? Color.accentColor : .clear)
-                        .background { Circle().fill(selected ? .clear : .black.opacity(0.25)) }
-                        .shadow(color: .black.opacity(0.25), radius: 1.5)
-                        .contentTransition(.symbolEffect(.replace))
-                        .padding(5)
-                        .transition(.scale(scale: 0.5).combined(with: .opacity))
-                }
+            .overlay {
+                if let selected { SelectionMark(selected: selected).transition(.scale(scale: 0.5, anchor: .bottomTrailing).combined(with: .opacity)) }
             }
             .appMotion(selected)
             .aspectRatio(1, contentMode: .fit)
@@ -34,6 +24,24 @@ struct InstalledStickerCell: View {
             .accessibilityLabel(sticker.isAnimated ? "\(sticker.name), 움직이는 스티커" : sticker.name)
             .accessibilityHint(selected == nil ? "두 번 탭하면 복사해요." : "두 번 탭하면 선택하거나 해제해요.")
             .accessibilityAddTraits(selected == true ? [.isButton, .isSelected] : .isButton)
+    }
+}
+
+/// Follows the cell, not the text size: ten columns leave 34 points for a sticker.
+private struct SelectionMark: View {
+    let selected: Bool
+    var body: some View {
+        GeometryReader { cell in
+            Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                .font(.system(size: min(20, cell.size.width * 0.32), weight: .medium))
+                .symbolRenderingMode(.palette)
+                .foregroundStyle(selected ? .white : .white.opacity(0.9), selected ? Color.accentColor : .clear)
+                .background { Circle().fill(selected ? .clear : .black.opacity(0.25)) }
+                .shadow(color: .black.opacity(0.25), radius: 1.5)
+                .contentTransition(.symbolEffect(.replace))
+                .padding(min(5, cell.size.width * 0.06))
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+        }
     }
 }
 
@@ -52,13 +60,17 @@ private struct StickerCopyFeedback: ViewModifier {
             preview
                 .scaleEffect(scales ? frame.scale : 1)
                 .overlay {
-                    Image(systemName: "doc.on.doc")
-                        .font(.system(size: 20, weight: .bold))
-                        .padding(9)
-                        .glassEffect(.regular, in: .circle)
-                        .opacity(frame.badgeOpacity)
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
+                    GeometryReader { cell in
+                        let size = min(20, cell.size.width * 0.32)
+                        Image(systemName: "doc.on.doc")
+                            .font(.system(size: size, weight: .bold))
+                            .padding(size * 0.45)
+                            .glassEffect(.regular, in: .circle)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                    .opacity(frame.badgeOpacity)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
                 }
         } keyframes: { _ in
             KeyframeTrack(\.scale) {

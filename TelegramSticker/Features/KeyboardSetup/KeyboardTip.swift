@@ -10,13 +10,15 @@ struct KeyboardTip: View {
     var body: some View {
         if !dismissed, access.status != .allowed {
             Section {
-                HStack(spacing: 14) {
-                    Image(systemName: "keyboard").font(.title2).foregroundStyle(.tint).accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(access.status == .denied ? "키보드의 전체 접근을 켜 주세요" : "스티커 키보드를 켜 보세요").font(.headline)
-                        Text("채팅 중에 앱을 오가지 않아도 돼요.").font(.subheadline).foregroundStyle(.secondary)
+                ButtonRow {
+                    HStack(spacing: 14) {
+                        Image(systemName: "keyboard").font(.title2).foregroundStyle(.tint).accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(access.status == .denied ? "키보드의 전체 접근을 켜 주세요" : "스티커 키보드를 켜 보세요").font(.headline)
+                            Text("채팅 중에 앱을 오가지 않아도 돼요.").font(.subheadline).foregroundStyle(.secondary)
+                        }
                     }
-                    Spacer(minLength: 0)
+                } action: {
                     Button("설정") { showsGuide = true }.appButton().controlSize(.small)
                 }
                 .padding(.vertical, 4)

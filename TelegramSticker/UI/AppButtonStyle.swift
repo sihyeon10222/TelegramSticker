@@ -43,13 +43,18 @@ struct AppButtonStyle: ButtonStyle {
             .frame(minHeight: metrics.height)
             .foregroundStyle(colors.label)
             .background(colors.fill, in: .capsule)
-            // Small capsules keep their size but answer to a finger-sized area.
-            .contentShape(Rectangle().inset(by: min(0, (metrics.height - 44) / 2)))
+            .contentShape(FingerHeight())
             .opacity(configuration.isPressed ? 0.7 : 1)
             .scaleEffect(configuration.isPressed && !reduceMotion ? 0.97 : 1)
             .animation(.snappy(duration: 0.2), value: configuration.isPressed)
             .appMotion(isEnabled)
     }
+}
+
+/// Small capsules keep their size but answer to a finger-sized height. Only the height grows:
+/// sideways the area would reach into the button next to it.
+private struct FingerHeight: Shape {
+    func path(in rect: CGRect) -> Path { Path(rect.insetBy(dx: 0, dy: min(0, (rect.height - 44) / 2))) }
 }
 
 /// A switch drawn with a plain button avoids the native switch's selection haptic.

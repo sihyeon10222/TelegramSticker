@@ -11,7 +11,7 @@ struct KeyboardSettingsSection: View {
             HStack(spacing: 14) {
                 Image(systemName: symbol.name).font(.title2).foregroundStyle(symbol.color)
                     .contentTransition(.symbolEffect(.replace))
-                    .frame(width: 30)
+                    .frame(minWidth: 30)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title).font(.headline)

@@ -33,7 +33,7 @@ struct OnboardingView: View {
                     #else
                     NavigationLink { keyboardGuide } label: {
                         HStack(spacing: 14) {
-                            Image(systemName: "keyboard").font(.title2).foregroundStyle(.tint).frame(width: 32)
+                            Image(systemName: "keyboard").font(.title2).foregroundStyle(.tint).frame(minWidth: 32)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("스티커 키보드도 켜 보세요").font(.headline)
                                 Text("채팅 중에 앱을 오가지 않아도 돼요.").font(.subheadline).foregroundStyle(.secondary)

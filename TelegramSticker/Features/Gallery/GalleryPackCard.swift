@@ -63,9 +63,9 @@ struct GalleryPackCard: View {
     @ViewBuilder private var accessory: some View {
         switch state {
         case .available(let blocked):
-            Button("받기", action: act).appButton().controlSize(.small).disabled(blocked)
+            Button("받기", action: act).appButton().controlSize(.small).fixedSize().disabled(blocked)
         case .installed:
-            Button("열기", action: act).appButton().controlSize(.small)
+            Button("열기", action: act).appButton().controlSize(.small).fixedSize()
         case .selectable(let selected):
             Image(systemName: selected ? "checkmark.circle.fill" : "circle").font(.title2)
                 .foregroundStyle(selected ? Color.accentColor : Color.secondary)

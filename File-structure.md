@@ -79,7 +79,8 @@ docs/branding/         앱 아이콘 원본
 | 업데이트 확인과 비교 | `Core/Library/PackUpdateService.swift`, `PackUpdateDifference.swift` |
 | 용량 최적화 | `Features/Optimization/OptimizationSession.swift`, `Core/Library/StickerStorageOptimizer.swift` |
 | 작업 진행 표시 / 알림 | `UI/WorkAccessory.swift` / `Core/Background/` |
-| 버튼 모양 | `UI/AppButtonStyle.swift` |
+| 버튼 모양 / 글자와 버튼 배치 | `UI/AppButtonStyle.swift` / `UI/ButtonRow.swift` |
+| 선택 모드의 아래쪽 버튼 | `UI/SelectionBar.swift` |
 | GIF 재생 | `Shared/Imaging/GIFFrameDecoder.swift`, `GIFPlaybackView.swift` |
 | 키보드 페이지 넘김 / 탭 | `StickerKeyboard/Interaction/PackPager.swift` / `Views/PackTabStrip.swift` |
 | 키보드 높이 | `StickerKeyboard/Views/SystemKeyboardHeight.swift` |

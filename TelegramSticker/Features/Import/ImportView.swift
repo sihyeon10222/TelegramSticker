@@ -55,7 +55,7 @@ private struct ImportActionBar: View {
                 Text(BackgroundWork.shared.notice ?? "화면을 닫거나 앱을 나가도 계속 받아요.")
                     .font(.footnote).foregroundStyle(.secondary)
             }
-            Button("중단") { model.cancel() }.appButton().accessibilityIdentifier("cancelImport")
+            Button("중단") { model.cancel() }.appButton().fixedSize().accessibilityIdentifier("cancelImport")
         }
     }
 

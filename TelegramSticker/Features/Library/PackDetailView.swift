@@ -63,7 +63,9 @@ struct PackDetailView: View {
         .navigationSubtitle(subtitle)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { toolbar }
-        .toolbarVisibility(selecting ? .hidden : .automatic, for: .tabBar)
+        // Two leading buttons push the title out of the middle.
+        .navigationBarBackButtonHidden(selecting)
+        .selectionBar(selecting)
         .modifier(MacGridCommands(active: router.tab == .library, focus: $commandFocus,
             zoom: { setColumns(columns + $0) }, copy: copyFocused, selectAll: selectAll))
         .task(id: pack.revision) {
@@ -322,12 +324,12 @@ private struct PackNotice: View {
     let button: String
     let action: () -> Void
     var body: some View {
-        HStack(spacing: 12) {
+        ButtonRow {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(.headline)
                 Text(detail).font(.subheadline).foregroundStyle(.secondary)
             }
-            Spacer(minLength: 0)
+        } action: {
             Button(button, action: action).appButton(.primary).controlSize(.small)
         }
         .padding(16)

@@ -34,7 +34,7 @@ struct GalleryView: View {
             .navigationTitle(selection.map { $0.isEmpty ? "팩 선택" : "\($0.count)개 선택됨" } ?? "갤러리")
             .navigationBarTitleDisplayMode(selection == nil ? .large : .inline)
             .toolbar { toolbar }
-            .toolbarVisibility(selection == nil ? .automatic : .hidden, for: .tabBar)
+            .selectionBar(selection != nil)
         }
         .task(id: visible) {
             guard visible else { return }

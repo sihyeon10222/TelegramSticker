@@ -57,7 +57,9 @@ struct PackListView: View {
         .navigationTitle(editing ? (selection.isEmpty ? "팩 선택" : "\(selection.count)개 선택됨") : "내 스티커")
         .navigationBarTitleDisplayMode(isSidebar || editing ? .inline : .large)
         .toolbar { toolbar }
-        .toolbarVisibility(editing ? .hidden : .automatic, for: .tabBar)
+        .selectionBar(editing)
+        // The card at the top already says it; a banner would only cover the buttons above.
+        .workNotificationScreen("packUpdates")
         .shareSheet($sharing)
         #if targetEnvironment(macCatalyst)
         .focusable().focusEffectDisabled().focused($commandFocus)
@@ -159,7 +161,7 @@ struct PackListView: View {
                         Text("최대 256px로 줄여 바로 적용해요. 팩 메뉴에서 원본으로 되돌릴 수 있어요.")
                             .font(.subheadline).foregroundStyle(.secondary)
                     }
-                    HStack(spacing: 8) {
+                    ButtonGroup {
                         Button("용량 줄이기") { activity.optimizationSuggestion = nil; router.optimize(suggestion) }.appButton(.primary)
                         Button("나중에") { withAnimation { activity.optimizationSuggestion = nil } }.appButton()
                     }
@@ -179,7 +181,7 @@ struct PackListView: View {
                         Text(available.map(\.installed.title).formatted(.list(type: .and)))
                             .font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
                     }
-                    HStack(spacing: 8) {
+                    ButtonGroup {
                         Button("모두 업데이트") { router.applyUpdates(available) }
                             .appButton(.primary)
                             .disabled(activity.isBusy || updates.isChecking || available.contains { updates.errors[$0.id] != nil })
@@ -200,12 +202,12 @@ struct PackListView: View {
         if !pendingSync.isEmpty {
             Section("iCloud에서 받는 중") {
                 ForEach(pendingSync) { pack in
-                    HStack(spacing: 12) {
+                    ButtonRow {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(pack.title).font(.headline).lineLimit(1)
                             Text(pack.status).font(.subheadline).foregroundStyle(pack.failed ? Color.red : Color.secondary)
                         }
-                        Spacer(minLength: 0)
+                    } action: {
                         if pack.failed {
                             Button("다시 시도") { SyncDownloadCoordinator.shared.reconcile(retryFailures: true) }
                                 .appButton().controlSize(.small)

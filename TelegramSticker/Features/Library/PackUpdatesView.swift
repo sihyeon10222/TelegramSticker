@@ -69,13 +69,13 @@ struct PackUpdatesView: View {
 
     private func card(_ entry: PackUpdateEntry) -> some View {
         VStack(alignment: .leading, spacing: 16) {
-            HStack(spacing: 12) {
+            ButtonRow {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(entry.installed.title).font(.headline)
                     Text(service.errors[entry.id] ?? entry.difference.summary).font(.subheadline)
                         .foregroundStyle(service.errors[entry.id] == nil ? Color.secondary : Color.red)
                 }
-                Spacer(minLength: 0)
+            } action: {
                 Button("업데이트") { router.applyUpdates([entry]) }
                     .appButton(updates.count > 1 ? .secondary : .primary).controlSize(.small)
                     .disabled(busy || service.errors[entry.id] != nil)
@@ -88,9 +88,9 @@ struct PackUpdatesView: View {
 
     private var failures: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack {
+            ButtonRow {
                 Text("확인하지 못한 팩 \(failed.count)개").font(.headline)
-                Spacer(minLength: 0)
+            } action: {
                 Button("다시 확인") { Task { await service.check(packs: failed) } }.appButton().controlSize(.small).disabled(busy)
             }
             ForEach(failed) { pack in

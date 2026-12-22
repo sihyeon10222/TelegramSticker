@@ -44,26 +44,25 @@ struct DownloadLogsView: View {
                 SelectionToggleButton(active: selecting, title: "선택") { SelectionToggleButton.update { selecting.toggle(); selection.removeAll() } }
                     .disabled(operations.isEmpty)
             }
-            .sharedBackgroundVisibility(.visible)
-            ToolbarItem(placement: .topBarTrailing) {
-                Button("비우기", role: .destructive) { SelectionToggleButton.update { store.clear(); selection.removeAll(); selecting = false } }
-                .foregroundStyle(.red)
-                    .disabled(operations.isEmpty)
-            }
-        }
-        .safeAreaInset(edge: .bottom) {
             if selecting {
-                HStack {
-                    Spacer()
-                    Button("작업 복사 (\(selection.count))") {
+                ToolbarSpacer(.flexible, placement: .bottomBar)
+                ToolbarItem(placement: .bottomBar) {
+                    Button(selection.isEmpty ? "복사" : "\(selection.count)개 복사") {
                         copyDiagnosticText(store.export(selection))
-                        selecting = false
-                        selection.removeAll()
-                    }.disabled(selection.isEmpty)
-                }.font(.subheadline).padding(12).background(.bar)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                        SelectionToggleButton.update { selecting = false; selection.removeAll() }
+                    }
+                    .disabled(selection.isEmpty)
+                }
+            } else {
+                ToolbarSpacer(.fixed, placement: .topBarTrailing)
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("비우기", role: .destructive) { SelectionToggleButton.update { store.clear() } }
+                        .foregroundStyle(.red)
+                        .disabled(operations.isEmpty)
+                }
             }
         }
+        .selectionBar(selecting)
     }
     private func row(_ operation: DownloadLogOperation, _ count: (lines: Int, issues: Int)) -> some View {
         VStack(alignment: .leading, spacing: 5) {

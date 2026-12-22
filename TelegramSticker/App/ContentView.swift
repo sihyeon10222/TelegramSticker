@@ -15,7 +15,7 @@ struct ContentView: View {
             Tab("갤러리", systemImage: "sparkles.rectangle.stack", value: AppTab.gallery) { tab { GalleryView() } }
             Tab("설정", systemImage: "gearshape", value: AppTab.settings) { tab { SettingsView() } }
         }
-        .tabViewBottomAccessory(isEnabled: BackgroundWork.shared.hasWork) { WorkAccessory() }
+        .tabViewBottomAccessory(isEnabled: BackgroundWork.shared.hasWork && router.selectionBars.isEmpty) { WorkAccessory() }
         // Keeps the tab bar at the bottom on iPad and Mac. Each tab gets the real size class back.
         .environment(\.horizontalSizeClass, .compact)
         .environment(router)

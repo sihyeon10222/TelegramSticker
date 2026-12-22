@@ -26,6 +26,8 @@ final class AppRouter {
     var problem: String?
     /// Set to open an installed pack; the library clears it once the pack is on screen.
     var requestedPackID: String?
+    /// Screens that show their own buttons at the bottom right now. See `selectionBar(_:)`.
+    var selectionBars = Set<UUID>()
     /// Changes when the user taps the library tab again to return to the pack list.
     private(set) var libraryHomeRequests = 0
 

@@ -48,14 +48,14 @@ struct ImportPackView: View {
         DisclosureGroup(isExpanded: $showsFailures) {
             VStack(alignment: .leading, spacing: 12) {
                 ForEach(item.failures) { failure in
-                    HStack(alignment: .firstTextBaseline, spacing: 12) {
+                    ButtonRow {
                         VStack(alignment: .leading, spacing: 2) {
                             if let position = item.pack?.stickers.firstIndex(where: { $0.id == failure.id }) {
                                 Text("\(position + 1)번째 스티커").font(.subheadline.weight(.semibold))
                             }
                             Text(failure.message).font(.footnote).foregroundStyle(.secondary)
                         }
-                        Spacer(minLength: 0)
+                    } action: {
                         if failure.retryable, case .partial = item.phase {
                             Button("다시 받기") { model.start(stickerIDs: [failure.id]) }
                                 .appButton().controlSize(.small).disabled(LibraryActivity.shared.isBusy)

@@ -77,9 +77,9 @@ struct ImportListView: View {
                     PasteButton(payloadType: String.self) { texts in
                         Task { @MainActor in model.add(text: texts.joined(separator: "\n")) }
                     }
-                    .labelStyle(.titleOnly).buttonBorderShape(.capsule).controlSize(.small)
+                    .labelStyle(.titleOnly).buttonBorderShape(.capsule).controlSize(.small).fixedSize()
                 } else {
-                    Button("추가", action: add).appButton().controlSize(.small).accessibilityIdentifier("addPackLink")
+                    Button("추가", action: add).appButton().controlSize(.small).fixedSize().accessibilityIdentifier("addPackLink")
                 }
             }
             .frame(minHeight: 36)
