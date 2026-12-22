@@ -12,6 +12,7 @@ struct PackListView: View {
     let model: LibraryModel
     /// Beside a detail column rows stay compact; on their own they show what is inside each pack.
     let isSidebar: Bool
+    let isOnScreen: Bool
     let openPackID: String?
     @Binding var editMode: EditMode
     @Binding var selection: Set<String>
@@ -55,14 +56,19 @@ struct PackListView: View {
             if let message = model.message {
                 Section { Text(message).foregroundStyle(.secondary).accessibilityIdentifier("libraryMessage") }
             }
-            if !editing {
-                #if !targetEnvironment(macCatalyst)
-                KeyboardTip()
-                #endif
-                updateSection
-                optimizationSection
-                syncSection
-                damagedSection
+            // In a sidebar the rows are transparent, so packs moving up would run through these texts.
+            if !editing || isSidebar {
+                Group {
+                    #if !targetEnvironment(macCatalyst)
+                    KeyboardTip()
+                    #endif
+                    updateSection
+                    optimizationSection
+                    syncSection
+                    damagedSection
+                }
+                .disabled(editing)
+                .selectionDisabled()
             }
             Section { ForEach(model.packs) { row($0) }.onMove(perform: move) }
         }
@@ -84,7 +90,8 @@ struct PackListView: View {
         // inline once stays collapsed when it comes back. Lying down, iOS keeps it small by itself.
         .navigationBarTitleDisplayMode(isSidebar && UIDevice.current.userInterfaceIdiom != .phone ? .inline : .large)
         .toolbar { toolbar }
-        .selectionBar(editing)
+        // Hidden together with its buttons, or no other tab could be reached.
+        .selectionBar(editing && isOnScreen)
         // The card at the top already says it; a banner would only cover the buttons above.
         .workNotificationScreen("packUpdates")
         .shareSheet($sharing)
