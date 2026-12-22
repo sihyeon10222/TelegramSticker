@@ -8,7 +8,7 @@
 - After app changes, automatically build for the connected physical iPhone, install over the existing app to preserve data, and launch it. A Simulator build alone does not fulfill this workflow. If no iPhone is connected, build for Simulator and report that device installation is pending.
 
 - Automatically build the app after making app changes and fix build errors before finishing.
-- Do not run tests unless the user explicitly asks for them.
+- While working, do not run tests unless the user asks for them. Right before pushing to `main`, run the unit tests once and fix any failure first: `xcodebuild -project TelegramSticker.xcodeproj -scheme TelegramSticker -destination 'platform=iOS Simulator,name=iPhone 18 Pro Max' -only-testing:TelegramStickerTests -parallel-testing-enabled NO test`, plus `npm test` in `backend/worker` when the backend changed. Skip this for documentation-only changes. If no iOS Simulator runtime is installed, do not download one: push after the build succeeds and report that the unit tests did not run. Run UI and physical-device tests only when the user asks.
 
 # Versioning preferences
 
