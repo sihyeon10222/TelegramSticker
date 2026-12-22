@@ -9,7 +9,12 @@ struct SelectionToggleButton: View {
 
     var body: some View {
         Button(role: active ? .confirm : nil, action: action) {
-            if active { Image(systemName: "checkmark").fontWeight(.semibold) } else { Text(title) }
+            Group {
+                if active { Image(systemName: "checkmark").fontWeight(.semibold) } else { Text(title) }
+            }
+            // Swapped at once. Animated, the old title stays under the checkmark until the bar
+            // has finished reshaping the button.
+            .transaction { $0.animation = nil }
         }
         .accessibilityLabel(active ? "완료" : title)
     }
