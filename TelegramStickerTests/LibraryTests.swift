@@ -132,6 +132,80 @@ struct LibraryTests {
         #expect(try reader.snapshot().packs.isEmpty)
     }
 
+    /// Changes are exclusive in the whole process, and another test may be making one.
+    private func libraryIsFree() async throws {
+        while LibraryActivity.shared.isBusy { try await Task.sleep(for: .milliseconds(20)) }
+    }
+
+    /// The list reloads after every change, which used to wipe the reason before anyone could read it.
+    @Test func failedDeletionAndReorderReportTheReasonAndChangeNothing() async throws {
+        let (reader, inputs) = try fixture()
+        defer { try? FileManager.default.removeItem(at: reader.root) }
+        let writer = LibraryWriter(reader: reader)
+        for id in ["one", "two"] { try await writer.install(id: id, title: id, stickers: inputs) }
+        let model = LibraryModel(reader: reader, writer: LibraryWriter(reader: reader, publish: { _, _ in
+            throw CocoaError(.fileWriteOutOfSpace)
+        }))
+        try await libraryIsFree()
+        #expect(await model.delete(ids: ["one"]) != nil)
+        try await libraryIsFree()
+        let saving = model.move(from: [0], to: 2)
+        #expect(model.packs.map(\.id) == ["two", "one"], "The dropped row must not wait for the file.")
+        #expect(await saving?.value != nil)
+        #expect(model.packs.map(\.id) == ["one", "two"])
+        #expect(!model.isBusy)
+    }
+
+    /// The file still has the old order until the new one is saved, and the list may reload meanwhile.
+    @Test func reloadWhileReorderingKeepsTheDroppedRow() async throws {
+        let (reader, inputs) = try fixture()
+        defer { try? FileManager.default.removeItem(at: reader.root) }
+        let writer = LibraryWriter(reader: reader)
+        for id in ["one", "two"] { try await writer.install(id: id, title: id, stickers: inputs) }
+        let model = LibraryModel(reader: reader, writer: LibraryWriter(reader: reader, publish: { data, url in
+            Thread.sleep(forTimeInterval: 0.5)
+            try data.write(to: url, options: .atomic)
+        }))
+        try await libraryIsFree()
+        let saving = model.move(from: [0], to: 2)
+        await model.refresh()
+        #expect(model.packs.map(\.id) == ["two", "one"])
+        #expect(await saving?.value == nil)
+        #expect(model.packs.map(\.id) == ["two", "one"])
+        #expect(try reader.snapshot().packs.map(\.id) == ["two", "one"])
+    }
+
+    /// A suggestion about downloaded stickers must not outlive them.
+    @Test func modelKnowsWhichStickersAreStillInstalled() async throws {
+        let (reader, inputs) = try fixture()
+        defer { try? FileManager.default.removeItem(at: reader.root) }
+        let writer = LibraryWriter(reader: reader)
+        for id in ["one", "two"] { try await writer.install(id: id, title: id, stickers: inputs) }
+        let model = LibraryModel(reader: reader, writer: writer)
+        let downloaded = Set(inputs.map { "one." + $0.id })
+        #expect(model.hasStickers(downloaded))
+        try await libraryIsFree()
+        #expect(await model.delete(ids: ["one"]) == nil)
+        #expect(!model.hasStickers(downloaded))
+        #expect(model.hasStickers(["two." + inputs[0].id]))
+    }
+
+    /// Zooming keeps the sticker under the fingers in place, so it has to find the right one.
+    @Test func gridFindsTheStickerAtAPoint() {
+        let grid = StickerGridMetrics(columns: 4, cell: 98, spacing: 8, count: 58)
+        let fifteenRows: CGFloat = 15 * 98 + 14 * 8
+        #expect(grid.height == fifteenRows)
+        #expect(grid.top(of: 3) == 0 && grid.top(of: 57) == 14 * 106)
+        #expect(grid.index(nearest: CGPoint(x: 10, y: 10)) == 0)
+        #expect(grid.index(nearest: CGPoint(x: 330, y: 110)) == 7)
+        #expect(grid.index(nearest: CGPoint(x: 230, y: 14 * 106 + 5)) == 57)
+        // Above, beside and below the stickers.
+        #expect(grid.index(nearest: CGPoint(x: -20, y: -300)) == 0)
+        #expect(grid.index(nearest: CGPoint(x: 500, y: 10)) == 3)
+        #expect(grid.index(nearest: CGPoint(x: 10, y: 9_000)) == 57)
+        #expect(StickerGridMetrics(columns: 4, cell: 98, spacing: 8, count: 0).index(nearest: CGPoint(x: 0, y: 0)) == nil)
+    }
+
     @Test func malformedIndexAndNewSchemaDoNotEraseFiles() async throws {
         let (reader, inputs) = try fixture()
         defer { try? FileManager.default.removeItem(at: reader.root) }

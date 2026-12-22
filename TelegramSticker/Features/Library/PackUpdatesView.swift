@@ -89,7 +89,8 @@ struct PackUpdatesView: View {
     private var failures: some View {
         VStack(alignment: .leading, spacing: 12) {
             ButtonRow {
-                Text("확인하지 못한 팩 \(failed.count)개").font(.headline)
+                // The packs stay listed while they are checked again, so this has to say that it is happening.
+                Text(service.status ?? "확인하지 못한 팩 \(failed.count)개").font(.headline)
             } action: {
                 Button("다시 확인") { Task { await service.check(packs: failed) } }.appButton().controlSize(.small).disabled(busy)
             }

@@ -3,7 +3,8 @@ import SwiftUI
 struct GalleryView: View {
     @Environment(AppRouter.self) private var router
     @Environment(\.scenePhase) private var scenePhase
-    @State private var installed = Set<String>()
+    /// Nil until the library has been read. Installed packs must not offer a download until then.
+    @State private var installed: Set<String>?
     @State private var client: WorkerClient?
     /// Nil outside selection mode.
     @State private var selection: Set<String>?
@@ -13,16 +14,20 @@ struct GalleryView: View {
     private var catalog: GalleryCatalogStore { .shared }
     private var activity: LibraryActivity { .shared }
     private var visible: Bool { router.tab == .gallery && router.sheet == nil && scenePhase == .active }
-    private var selectable: [String] { catalog.packs.map(\.id).filter { !installed.contains($0) } }
+    private var selectable: [String] {
+        guard let installed else { return [] }
+        return catalog.packs.map(\.id).filter { !installed.contains($0) }
+    }
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     if let notice = catalog.notice { Text(notice).font(.subheadline).foregroundStyle(.secondary) }
-                    cards
+                    if let installed, catalog.restored { cards(installed: installed) }
                 }
                 .appMotion(catalog.packs.map(\.id))
+                .appMotion(catalog.notice)
                 .padding(16)
                 .frame(maxWidth: 1_080).frame(maxWidth: .infinity)
             }
@@ -32,7 +37,7 @@ struct GalleryView: View {
                 if let client { await catalog.refresh(client: client, force: true) }
             }
             .navigationTitle(selection.map { $0.isEmpty ? "팩 선택" : "\($0.count)개 선택됨" } ?? "갤러리")
-            .navigationBarTitleDisplayMode(selection == nil ? .large : .inline)
+            .navigationBarTitleDisplayMode(.large)
             .toolbar { toolbar }
             .selectionBar(selection != nil)
         }
@@ -53,7 +58,7 @@ struct GalleryView: View {
         .onChange(of: activity.libraryChangeID) { Task { await refreshInstalled() } }
     }
 
-    private var cards: some View {
+    private func cards(installed: Set<String>) -> some View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 320), spacing: 12, alignment: .top)], spacing: 12) {
             ForEach(catalog.packs) { pack in
                 let isInstalled = installed.contains(pack.id)
@@ -125,8 +130,11 @@ struct GalleryView: View {
     }
 
     private func refreshInstalled() async {
-        // A failed read must not mark installed packs as missing.
-        guard let packs = try? await LibrarySnapshotLoader.shared.loadShared().snapshot.packs else { return }
+        guard let packs = try? await LibrarySnapshotLoader.shared.loadShared().snapshot.packs else {
+            // A failed read must not mark installed packs as missing, nor keep the gallery empty.
+            if installed == nil, !Task.isCancelled { installed = [] }
+            return
+        }
         installed = Set(packs.filter { $0.missingCount == 0 }.compactMap(\.telegramName))
     }
 }

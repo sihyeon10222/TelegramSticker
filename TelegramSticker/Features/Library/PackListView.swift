@@ -20,12 +20,31 @@ struct PackListView: View {
     @Environment(AppRouter.self) private var router
     @FocusState private var commandFocus: Bool
     @State private var sharing: ShareRequest?
+    @State private var savesSlowly = false
     private var activity: LibraryActivity { .shared }
     private var updates: PackUpdateService { .shared }
     private var pendingSync: [SyncDownloadItem] { SyncDownloadCoordinator.shared.pendingPacks }
     private var editing: Bool { editMode.isEditing }
     private var available: [PackUpdateEntry] {
         model.packs.compactMap { updates.entries[$0.id] }.filter { $0.difference.hasChanges }
+    }
+    /// Stays through short changes such as reordering: only an import or an optimization answers it.
+    private var optimization: OptimizationRequest? {
+        guard activity.session == nil, let suggestion = activity.optimizationSuggestion,
+              suggestion.stickerIDs.map(model.hasStickers) ?? true else { return nil }
+        return suggestion
+    }
+    /// What comes and goes above the packs. It moves every row, so it must not do so at once.
+    private struct Header: Equatable {
+        let message: String?
+        let updates: [String]
+        let failedChecks: Int
+        let optimization: OptimizationRequest?
+        let syncing: [String]
+    }
+    private var header: Header {
+        Header(message: model.message, updates: available.map(\.id), failedChecks: updates.errors.count,
+               optimization: optimization, syncing: pendingSync.map(\.id))
     }
     /// iPad and Mac draw their own sidebar material; two columns on an iPhone would run together.
     private var tintsSidebar: Bool { isSidebar && UIDevice.current.userInterfaceIdiom == .phone }
@@ -51,11 +70,19 @@ struct PackListView: View {
         .scrollContentBackground(tintsSidebar ? .hidden : .automatic)
         .background { if tintsSidebar { Color(uiColor: .secondarySystemBackground).ignoresSafeArea() } }
         .environment(\.editMode, $editMode)
-        .disabled(model.isBusy)
-        .overlay { if isEmpty { emptyState } else if model.isBusy { ProgressView("저장 중") } }
+        .appMotion(header)
+        .overlay { if isEmpty { emptyState } else if model.isBusy, savesSlowly { ProgressView("저장 중") } }
+        // Most changes are over within a few frames; naming them would only flash.
+        .task(id: model.isBusy) {
+            savesSlowly = false
+            guard model.isBusy, (try? await Task.sleep(for: .milliseconds(400))) != nil else { return }
+            savesSlowly = true
+        }
         .refreshable { await actions.refresh() }
         .navigationTitle(editing ? (selection.isEmpty ? "팩 선택" : "\(selection.count)개 선택됨") : "내 스티커")
-        .navigationBarTitleDisplayMode(isSidebar || editing ? .inline : .large)
+        // Never changed on an iPhone, neither for editing nor for turning it: a large title that was
+        // inline once stays collapsed when it comes back. Lying down, iOS keeps it small by itself.
+        .navigationBarTitleDisplayMode(isSidebar && UIDevice.current.userInterfaceIdiom != .phone ? .inline : .large)
         .toolbar { toolbar }
         .selectionBar(editing)
         // The card at the top already says it; a banner would only cover the buttons above.
@@ -145,15 +172,21 @@ struct PackListView: View {
 
     private func move(_ source: IndexSet, _ destination: Int) {
         guard !editing, !model.isBusy, model.damagedPacks.isEmpty, !activity.isBusy else { return }
-        Task { await model.move(from: source, to: destination) }
+        let saving = model.move(from: source, to: destination)
+        Task { if let problem = await saving?.value { router.problem = problem } }
     }
 
     // MARK: Sections
 
     private func reviewUpdates() { router.sheet = .updates(PackUpdatesRequest()) }
 
+    /// Checked here instead of disabling the button, which would fade to grey and back during every short change.
+    private func optimize(_ request: OptimizationRequest) {
+        if activity.isBusy { router.problem = "다른 작업이 끝나면 다시 시도해 주세요." } else { router.optimize(request) }
+    }
+
     @ViewBuilder private var optimizationSection: some View {
-        if let suggestion = activity.optimizationSuggestion, !activity.isBusy {
+        if let optimization {
             Section {
                 VStack(alignment: .leading, spacing: 12) {
                     VStack(alignment: .leading, spacing: 2) {
@@ -162,8 +195,8 @@ struct PackListView: View {
                             .font(.subheadline).foregroundStyle(.secondary)
                     }
                     ButtonGroup {
-                        Button("용량 줄이기") { activity.optimizationSuggestion = nil; router.optimize(suggestion) }.appButton(.primary)
-                        Button("나중에") { withAnimation { activity.optimizationSuggestion = nil } }.appButton()
+                        Button("용량 줄이기") { optimize(optimization) }.appButton(.primary)
+                        Button("나중에") { activity.optimizationSuggestion = nil }.appButton()
                     }
                     .controlSize(.small)
                 }
@@ -184,15 +217,13 @@ struct PackListView: View {
                     ButtonGroup {
                         Button("모두 업데이트") { router.applyUpdates(available) }
                             .appButton(.primary)
-                            .disabled(activity.isBusy || updates.isChecking || available.contains { updates.errors[$0.id] != nil })
+                            .disabled(activity.session != nil || updates.isChecking || available.contains { updates.errors[$0.id] != nil })
                         Button("바뀐 내용 보기", action: reviewUpdates).appButton()
                     }
                     .controlSize(.small)
                 }
                 .padding(.vertical, 4)
             }
-        } else if updates.isChecking {
-            Section { HStack(spacing: 12) { ProgressView(); Text(updates.status ?? "업데이트를 확인하고 있어요").foregroundStyle(.secondary) } }
         } else if !updates.errors.isEmpty {
             Section { Button("업데이트를 확인하지 못한 팩 \(updates.errors.count)개", action: reviewUpdates) }
         }
@@ -257,7 +288,7 @@ struct PackListView: View {
             SelectionToggleButton(active: editing, title: "편집") {
                 SelectionToggleButton.update { editMode = editing ? .inactive : .active }
             }
-            .disabled(model.packs.isEmpty || model.isBusy)
+            .disabled(model.packs.isEmpty)
             .accessibilityIdentifier("selectionToggle")
         }
         if editing {
@@ -292,7 +323,7 @@ struct PackListView: View {
             ToolbarItem(placement: .topBarTrailing) {
                 Button("팩 추가", systemImage: "plus", action: { router.addPacks() })
                     .accessibilityIdentifier("addPack")
-                    .disabled(!model.isAvailable || model.isBusy)
+                    .disabled(!model.isAvailable)
             }
         }
     }

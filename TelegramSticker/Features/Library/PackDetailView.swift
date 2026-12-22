@@ -2,6 +2,8 @@ import SwiftUI
 
 struct PackDetailView: View {
     struct Actions {
+        /// The user does something with the stickers, not just look at a pack that opened by itself.
+        let used: () -> Void
         let checkUpdates: () -> Void
         let refresh: () async -> Void
         let retryMissing: () -> Void
@@ -28,6 +30,8 @@ struct PackDetailView: View {
     @State private var gestureGeneration = 0
     @State private var suppressTapUntil = Date.distantPast
     @State private var pinchStartColumns: Int?
+    @State private var position = ScrollPosition(idType: String.self)
+    @State private var viewport = Viewport()
     @GestureState private var pinching = false
 
     @State private var sizes = PackStorageSizes()
@@ -40,6 +44,7 @@ struct PackDetailView: View {
 
     private static let columnRange = 2...10
     private static let spacing: CGFloat = 8
+    private static let margin: CGFloat = 12
     private var activity: LibraryActivity { .shared }
     private var selecting: Bool { selection != nil }
     private var columns: Int {
@@ -53,7 +58,20 @@ struct PackDetailView: View {
                     notices
                     grid(cellWidth: cellWidth(in: geometry.size.width))
                 }
-                .padding(.horizontal, 12).padding(.vertical, 8)
+                // A check that ends while the pack is open must not make the grid jump under the finger.
+                .appMotion([pack.missingCount > 0, update != nil])
+                .padding(.horizontal, Self.margin).padding(.vertical, 8)
+            }
+            .scrollPosition($position)
+            .coordinateSpace(name: "stickerViewport")
+            .onGeometryChange(for: CGSize.self) { $0.size } action: { viewport.size = $0 }
+            .onScrollPhaseChange { _, phase, context in
+                if phase == .interacting, !pinching { viewport.anchor = nil }
+                // SwiftUI keeps holding the sticker it scrolled to and pulls the grid back to it, so tapping
+                // the status bar could do nothing. The same place as a plain offset holds nothing.
+                if phase == .idle, viewport.anchor != nil {
+                    position.scrollTo(y: context.geometry.contentOffset.y + context.geometry.contentInsets.top)
+                }
             }
             .simultaneousGesture(pinch)
             .refreshable { await actions.refresh() }
@@ -67,13 +85,14 @@ struct PackDetailView: View {
         .navigationBarBackButtonHidden(selecting)
         .selectionBar(selecting)
         .modifier(MacGridCommands(active: router.tab == .library, focus: $commandFocus,
-            zoom: { setColumns(columns + $0) }, copy: copyFocused, selectAll: selectAll))
+            zoom: zoom, copy: copyFocused, selectAll: selectAll))
         .task(id: pack.revision) {
             let measured = await PackStorageSizes.measure(pack)
             let removed = await PackUpdateService.shared.removedStickerIDs(in: pack.id)
             if !Task.isCancelled { sizes = measured; hasRemovedStickers = !removed.isEmpty }
         }
         .onChange(of: columns) { gestureGeneration += 1 }
+        .onChange(of: selecting || pendingDeletion != nil) { if selecting || pendingDeletion != nil { actions.used() } }
         // A cancelled pinch never reaches onEnded.
         .onChange(of: pinching) { if !pinching { pinchStartColumns = nil } }
         .onChange(of: router.tab) { if router.tab != .library { endSelection() } }
@@ -104,14 +123,19 @@ struct PackDetailView: View {
 
     // MARK: Notices
 
+    private var update: PackUpdateDifference? {
+        PackUpdateService.shared.entries[pack.id].map(\.difference).flatMap { $0.hasChanges ? $0 : nil }
+    }
+
     @ViewBuilder private var notices: some View {
-        if let missing = pack.pendingStickerIDs?.count, missing > 0 {
-            PackNotice(title: "스티커 \(missing)개를 받지 못했어요", detail: "\(pack.originalCount)개 중 \(pack.stickers.count)개를 설치했어요.",
+        if pack.missingCount > 0 {
+            PackNotice(title: "스티커 \(pack.missingCount)개를 받지 못했어요", detail: "\(pack.originalCount)개 중 \(pack.stickers.count)개를 설치했어요.",
                        button: "다시 받기", action: actions.retryMissing)
-                .disabled(activity.isBusy)
+                // Not during the moment it takes to delete a sticker: the button would fade to grey and back.
+                .disabled(activity.session != nil)
                 .accessibilityIdentifier("retryMissingStickers")
         }
-        if let update = PackUpdateService.shared.entries[pack.id]?.difference, update.hasChanges {
+        if let update {
             PackNotice(title: "새 버전이 있어요", detail: update.summary, button: "보기", action: actions.checkUpdates)
                 .accessibilityIdentifier("installedPackUpdates")
         }
@@ -120,7 +144,7 @@ struct PackDetailView: View {
     // MARK: Grid
 
     private func cellWidth(in width: CGFloat) -> CGFloat {
-        max(1, (width - 24 - CGFloat(columns - 1) * Self.spacing) / CGFloat(columns))
+        max(1, (width - 2 * Self.margin - CGFloat(columns - 1) * Self.spacing) / CGFloat(columns))
     }
 
     /// Stepped, so pinching between column counts does not restart every animation.
@@ -141,6 +165,7 @@ struct PackDetailView: View {
                     .contextMenu { if !selecting { menu(for: sticker) } }
             }
         }
+        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("stickerViewport")).minY } action: { viewport.gridTop = $0 }
         .coordinateSpace(name: "stickerSelectionGrid")
         .onPreferenceChange(StickerSelectionFrames.self) { if frames != $0 { frames = $0 } }
         .background {
@@ -166,6 +191,7 @@ struct PackDetailView: View {
             .onChanged { value in
                 suppressTapUntil = Date().addingTimeInterval(0.35)
                 let start = pinchStartColumns ?? columns
+                if pinchStartColumns == nil { chooseAnchor(at: value.startLocation) }
                 pinchStartColumns = start
                 setColumns(Int((Double(start) / max(0.05, value.magnification)).rounded()))
             }
@@ -178,7 +204,40 @@ struct PackDetailView: View {
     private func setColumns(_ value: Int) {
         let value = min(Self.columnRange.upperBound, max(Self.columnRange.lowerBound, value))
         guard value != columns else { return }
-        withAnimation(reduceMotion ? .easeInOut(duration: 0.15) : .spring(response: 0.32, dampingFraction: 0.86)) { savedColumns = value }
+        actions.used()
+        viewport.zoomed = Date()
+        withAnimation(reduceMotion ? .easeInOut(duration: 0.15) : .spring(response: 0.32, dampingFraction: 0.86)) {
+            savedColumns = value
+            if let anchor = viewport.anchor { position.scrollTo(id: anchor.id, anchor: UnitPoint(x: 0.5, y: anchor.y)) }
+        }
+    }
+
+    /// From the menu or a shortcut, without fingers on the grid.
+    private func zoom(_ change: Int) {
+        chooseAnchor()
+        setColumns(columns + change)
+    }
+
+    /// Picks what stays in place while the columns change: the sticker under the fingers, or else in the middle.
+    private func chooseAnchor(at fingers: CGPoint? = nil) {
+        guard viewport.size.height > 0 else { return }
+        // Until the last change has come to rest, the scroll offset does not belong to the new columns yet.
+        if viewport.anchor != nil, Date() < viewport.zoomed.addingTimeInterval(0.5) { return }
+        let point = fingers ?? CGPoint(x: viewport.size.width / 2, y: viewport.size.height / 2)
+        let spot = CGPoint(x: point.x - Self.margin, y: point.y - viewport.gridTop)
+        let metrics = StickerGridMetrics(columns: columns, cell: cellWidth(in: viewport.size.width), spacing: Self.spacing, count: stickers.count)
+        // Many columns can fit on one screen, which loses the place. The last choice brings it back,
+        // unless the fingers are on another sticker or it has been scrolled away since.
+        if fingers == nil || spot.y > metrics.height, let id = viewport.anchor?.id,
+           let index = stickers.firstIndex(where: { $0.id == id }) {
+            let top = viewport.gridTop + metrics.top(of: index)
+            if top < viewport.size.height, top + metrics.cell > 0 { return }
+        }
+        viewport.anchor = nil
+        // Someone at the start of a pack stays there.
+        if fingers == nil, viewport.gridTop >= 0 { return }
+        guard let index = metrics.index(nearest: spot) else { return }
+        viewport.anchor = (stickers[index].id, min(1, max(0, point.y / viewport.size.height)))
     }
 
     // MARK: Toolbar
@@ -221,13 +280,13 @@ struct PackDetailView: View {
     private var packMenu: some View {
         Menu {
             ControlGroup {
-                Button("작게 보기", systemImage: "minus.magnifyingglass") { setColumns(columns + 1) }
+                Button("작게 보기", systemImage: "minus.magnifyingglass") { zoom(1) }
                     .disabled(columns >= Self.columnRange.upperBound)
-                Button("크게 보기", systemImage: "plus.magnifyingglass") { setColumns(columns - 1) }
+                Button("크게 보기", systemImage: "plus.magnifyingglass") { zoom(-1) }
                     .disabled(columns <= Self.columnRange.lowerBound)
             }
             if pack.telegramName != nil {
-                Button("팩 링크 공유", systemImage: "square.and.arrow.up") { sharing = try? ShareRequest.packs([pack]) }
+                Button("팩 링크 공유", systemImage: "square.and.arrow.up") { actions.used(); sharing = try? ShareRequest.packs([pack]) }
                 Button(action: actions.checkUpdates) {
                     Text("업데이트 확인")
                     if let lastChecked { Text("\(lastChecked, format: .dateTime.month().day().hour().minute())에 확인함") }
@@ -286,6 +345,7 @@ struct PackDetailView: View {
     }
 
     private func copy(_ sticker: Sticker, asPNG: Bool = false) {
+        actions.used()
         let result = StickerCopyService().copy(sticker, isAllowed: true, asPNG: asPNG)
         if result == .copied {
             copyGenerations[sticker.id, default: 0] += 1
@@ -294,6 +354,7 @@ struct PackDetailView: View {
     }
 
     private func share(_ sticker: Sticker) {
+        actions.used()
         do { sharing = try ShareRequest.sticker(sticker) }
         catch { problem = "이미지를 공유할 수 없어요. 팩을 다시 받아 주세요." }
     }
@@ -315,6 +376,39 @@ struct PackDetailView: View {
 
     private func presence<Value>(_ value: Binding<Value?>) -> Binding<Bool> {
         Binding(get: { value.wrappedValue != nil }, set: { if !$0 { value.wrappedValue = nil } })
+    }
+}
+
+/// A class, because it changes with every step of a scroll and nothing has to be drawn again for that.
+private final class Viewport {
+    var size = CGSize.zero
+    /// The top of the grid as seen on screen, negative once it is scrolled away.
+    var gridTop: CGFloat = 0
+    /// The sticker that zooming keeps in place, and how far down the screen. Scrolling lets go of it.
+    var anchor: (id: String, y: CGFloat)?
+    var zoomed = Date.distantPast
+}
+
+/// Equal squares in rows, as the grid lays them out.
+nonisolated struct StickerGridMetrics {
+    let columns: Int
+    let cell: CGFloat
+    let spacing: CGFloat
+    let count: Int
+
+    var height: CGFloat {
+        let rows = CGFloat((count + columns - 1) / columns)
+        return max(0, rows * (cell + spacing) - spacing)
+    }
+
+    func top(of index: Int) -> CGFloat { CGFloat(index / columns) * (cell + spacing) }
+
+    /// The sticker at a point of the grid, or the closest one to a point outside. Nil only without stickers.
+    func index(nearest point: CGPoint) -> Int? {
+        guard count > 0 else { return nil }
+        let step = cell + spacing
+        let column = min(columns - 1, Int(max(0, point.x) / step))
+        return min(count - 1, Int(max(0, point.y) / step) * columns + column)
     }
 }
 

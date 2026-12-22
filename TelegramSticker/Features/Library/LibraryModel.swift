@@ -5,6 +5,10 @@ final class LibraryModel {
     @ObservationIgnored private var contents: LibraryContents?
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
     @ObservationIgnored private var refreshRequested = false
+    /// Dropped rows whose new order is not in the file yet. A refresh would put them back.
+    @ObservationIgnored private var isReordering = false
+    /// Every refresh shows the warnings of the library again. This one must survive that.
+    @ObservationIgnored private var maintenanceFailure: String?
     private static var cachedContents: LibraryContents?
     /// Maintenance belongs to the process, not to each visit of the library tab.
     private static var maintainedRoots = Set<URL>()
@@ -43,7 +47,7 @@ final class LibraryModel {
                 do {
                     let value = try await LibrarySnapshotLoader.shared.load(reader: reader, reusing: contents)
                     // A publication during this read requires a new index check before presentation.
-                    if !refreshRequested { apply(value) }
+                    if !refreshRequested, !isReordering { apply(value) }
                 } catch {
                     if !refreshRequested { message = error.localizedDescription }
                 }
@@ -62,7 +66,7 @@ final class LibraryModel {
         contents = value
         Self.cachedContents = value
         isLoading = false
-        message = snapshot.warnings.first
+        message = maintenanceFailure ?? snapshot.warnings.first
         guard !unchanged else { return }
         let available = Set(snapshot.packs.map(\.id))
         let publish = {
@@ -78,6 +82,7 @@ final class LibraryModel {
         await refresh()
         await PackUpdateService.shared.restore(packs: packs)
         guard let writer, let root = reader?.root, Self.maintainedRoots.insert(root).inserted else { return }
+        maintenanceFailure = nil
         do {
             try await writer.recover()
             try await writer.preparePlaybackFiles()
@@ -86,13 +91,14 @@ final class LibraryModel {
             Self.maintainedRoots.remove(root)
         } catch {
             Self.maintainedRoots.remove(root)
-            message = error.localizedDescription
-            await reloadPreservingMessage()
+            maintenanceFailure = error.localizedDescription
+            await refresh()
         }
     }
 
-    func delete(ids: [String]) async {
-        guard let writer, !isBusy, !ids.isEmpty, let lease = LibraryActivity.shared.beginDirectChange() else { return }
+    /// Returns what went wrong. The list may not even be on screen, so it cannot show it.
+    func delete(ids: [String]) async -> String? {
+        guard let writer, !isBusy, !ids.isEmpty, let lease = LibraryActivity.shared.beginDirectChange() else { return nil }
         isBusy = true
         defer { isBusy = false; lease.end(); LibraryActivity.shared.libraryChanged() }
         do {
@@ -101,30 +107,35 @@ final class LibraryModel {
                 if let name = StickerLink.packName(libraryID: id) { await ImportFailureStore.shared.remove(name: name) }
             }
             await refresh()
-        } catch { message = error.localizedDescription; await reloadPreservingMessage() }
+            return nil
+        } catch { await refresh(); return error.localizedDescription }
     }
 
-    func move(from: IndexSet, to: Int) async {
-        guard let writer, !isBusy, let lease = LibraryActivity.shared.beginDirectChange() else { return }
+    /// The rows move at once: with the old order still in place when a drop ends, the row could jump back first.
+    /// The saving returns what went wrong; the rows are in their old order again then.
+    func move(from: IndexSet, to: Int) -> Task<String?, Never>? {
+        guard let writer, !isBusy, let lease = LibraryActivity.shared.beginDirectChange() else { return nil }
         var reordered = packs
         reordered.move(fromOffsets: from, toOffset: to)
         packs = reordered
-        isBusy = true
-        defer { isBusy = false; lease.end() }
-        do {
-            try await writer.reorder(ids: reordered.map(\.id))
+        isBusy = true; isReordering = true
+        return Task {
+            defer { isBusy = false; lease.end() }
+            var problem: String?
+            do { try await writer.reorder(ids: reordered.map(\.id)) } catch { problem = error.localizedDescription }
+            isReordering = false
             await refresh()
-        } catch { message = error.localizedDescription; await reloadPreservingMessage() }
-    }
-
-    private func reloadPreservingMessage() async {
-        let previous = message
-        await refresh()
-        message = previous
+            return problem
+        }
     }
 
     func stickers(in pack: PackManifestV1) -> [Sticker] {
         contents?.stickers[pack.id] ?? []
+    }
+
+    /// Whether any of these is still installed.
+    func hasStickers(_ ids: Set<String>) -> Bool {
+        contents.map { !$0.stickerIDs.isDisjoint(with: ids) } ?? false
     }
 
     func cover(in pack: PackManifestV1) -> Sticker? {

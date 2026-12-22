@@ -60,19 +60,23 @@ struct GalleryPackCard: View {
         .task(id: "\(onScreen && active)-\(client != nil)-\(previews.generation)") { await loadMetadata() }
     }
 
-    @ViewBuilder private var accessory: some View {
-        switch state {
-        case .available(let blocked):
-            Button("받기", action: act).appButton().controlSize(.small).fixedSize().disabled(blocked)
-        case .installed:
-            Button("열기", action: act).appButton().controlSize(.small).fixedSize()
-        case .selectable(let selected):
-            Image(systemName: selected ? "checkmark.circle.fill" : "circle").font(.title2)
-                .foregroundStyle(selected ? Color.accentColor : Color.secondary)
-                .contentTransition(.symbolEffect(.replace))
-                .accessibilityHidden(true)
-        case .unselectable:
-            EmptyView()
+    /// Buttons and circles take each other's place. Fading both, the old one would stay under the new one.
+    private var accessory: some View {
+        ZStack(alignment: .trailing) {
+            switch state {
+            case .available(let blocked):
+                Button("받기", action: act).appButton().controlSize(.small).fixedSize().disabled(blocked).transition(.replacing)
+            case .installed:
+                Button("열기", action: act).appButton().controlSize(.small).fixedSize().transition(.replacing)
+            case .selectable(let selected):
+                Image(systemName: selected ? "checkmark.circle.fill" : "circle").font(.title2)
+                    .foregroundStyle(selected ? Color.accentColor : Color.secondary)
+                    .contentTransition(.symbolEffect(.replace))
+                    .accessibilityHidden(true)
+                    .transition(.replacing)
+            case .unselectable:
+                EmptyView()
+            }
         }
     }
 

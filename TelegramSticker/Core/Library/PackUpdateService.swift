@@ -11,7 +11,7 @@ final class PackUpdateService {
     private struct Scan { let ids: Set<String>; let task: Task<Void, Never>; var notify: Bool; var done = 0 }
     private var scans: [UUID: Scan] = [:]
     @ObservationIgnored private var requests: [String: Task<RemotePack, Error>] = [:]
-    @ObservationIgnored private lazy var client = WorkerClient(configuration: .production)
+    @ObservationIgnored private lazy var client = WorkerClient.standard()
     @ObservationIgnored private var installedPacks: [String: PackManifestV1] = [:]
     @ObservationIgnored private var removedIDs: [String: Set<String>] = [:]
     @ObservationIgnored private var resetting = false
@@ -131,15 +131,18 @@ final class PackUpdateService {
     private func scan(_ packs: [PackManifestV1], id: UUID) async {
         let background = await BackgroundWork.shared.begin(kind: .updateCheck, title: "스티커 팩 업데이트 확인") { self.cancel() }
         removedIDs = await removedStickers.all()
-        await withTaskGroup(of: Void.self) { group in
+        var answers: [Answer] = []
+        await withTaskGroup(of: Answer?.self) { group in
             for pack in packs { group.addTask { await self.check(pack) } }
-            for await _ in group {
+            for await answer in group {
+                if let answer { answers.append(answer) }
                 scans[id]?.done += 1
                 let done = scans[id]?.done ?? 0
                 BackgroundWork.shared.report(id: background, completed: Int64(done), total: Int64(packs.count),
                                              subtitle: Self.progressText(done, packs.count))
             }
         }
+        publish(answers)
         let failed = packs.filter { errors[$0.id] != nil }.count
         let available = packs.filter { errors[$0.id] == nil && entries[$0.id]?.difference.hasChanges == true }.count
         var result = available > 0 ? "업데이트할 팩이 \(available)개 있어요." : "업데이트할 내용이 없어요."
@@ -153,9 +156,25 @@ final class PackUpdateService {
                                   cancelled: Task.isCancelled)
     }
 
-    private func check(_ pack: PackManifestV1) async {
-        guard let name = pack.telegramName else { return }
-        errors[pack.id] = nil
+    private enum Answer { case found(PackUpdateEntry), failed(packID: String, reason: String) }
+
+    /// All answers of a scan at once. Shown one by one, they would keep moving the lists that show them.
+    private func publish(_ answers: [Answer]) {
+        for answer in answers {
+            switch answer {
+            // The pack may have been deleted, or updated from a newer version, since it was checked.
+            case .failed(let packID, let reason): if installedPacks[packID] != nil { errors[packID] = reason }
+            case .found(let found):
+                errors[found.id] = nil
+                guard let installed = installedPacks[found.id],
+                      entries[found.id].map({ $0.checkedAt <= found.checkedAt }) ?? true else { continue }
+                entries[found.id] = entry(installed, remote: found.remote, checkedAt: found.checkedAt)
+            }
+        }
+    }
+
+    private func check(_ pack: PackManifestV1) async -> Answer? {
+        guard let name = pack.telegramName else { return nil }
         // Scans of different selections may overlap; one lookup serves both.
         let running = requests[name].flatMap { $0.isCancelled ? nil : $0 }
         let request = running ?? Task { try await client.pack(name: name, refresh: true, policy: .background) }
@@ -166,14 +185,14 @@ final class PackUpdateService {
             try Task.checkCancellation()
             guard remote.stickerType == "regular" else { throw StickerImportError.noStaticStickers }
             // The pack may have been deleted during the request.
-            guard let installed = installedPacks[pack.id] else { return }
+            guard let installed = installedPacks[pack.id] else { return nil }
             let found = entry(installed, remote: remote, checkedAt: remote.fetchedAt.map(Date.init(timeIntervalSince1970:)) ?? Date())
-            entries[pack.id] = found
             await save(found, name: name)
+            return .found(found)
         } catch {
-            guard !(error is CancellationError), !Task.isCancelled else { return }
-            errors[pack.id] = error.localizedDescription
+            guard !(error is CancellationError), !Task.isCancelled else { return nil }
             DownloadDiagnostics.shared.record("업데이트 조회 실패 · \(name) · " + error.localizedDescription)
+            return .failed(packID: pack.id, reason: error.localizedDescription)
         }
     }
 

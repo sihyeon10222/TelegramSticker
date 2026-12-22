@@ -17,7 +17,9 @@ struct StickerThumbnail: View {
             }
         }
         .task(id: sticker.thumbnailIdentity) {
-            image = await Self.images.thumbnailAsync(for: sticker, pixels: pixels)
+            let loaded = await Self.images.thumbnailAsync(for: sticker, pixels: pixels)
+            // Cancelled when newer files replace these. The picture stays until theirs is ready.
+            if !Task.isCancelled { image = loaded }
         }
         .accessibilityHidden(true)
     }

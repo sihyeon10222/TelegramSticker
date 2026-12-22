@@ -46,12 +46,15 @@ private struct StickerPlayback: UIViewRepresentable {
         let coordinator = context.coordinator
         guard coordinator.request != request else { return }
         let sticker = request.sticker, pixels = request.pixels
-        // The same sticker at another size keeps its picture until the sharper one is ready.
-        let current = coordinator.request?.sticker == sticker ? view.image : nil
+        // The same sticker keeps its picture until the new one is ready. Any change to a pack, such as
+        // deleting one sticker, gives all the others new files; another size needs a sharper picture.
+        let previous = coordinator.request?.sticker
+        let current = previous?.id == sticker.id ? view.image : nil
+        let continues = current != nil && sticker.isAnimated && view.showsFrame && !paused
         coordinator.request = request
         coordinator.cancel()
         let images = coordinator.images
-        view.configure(url: nil, poster: images.cachedThumbnail(for: sticker, pixels: pixels) ?? current)
+        if !continues { view.configure(url: nil, poster: images.cachedThumbnail(for: sticker, pixels: pixels) ?? current) }
         // Poster and GIF are independent, so neither scrolling nor a later SwiftUI update starts playback.
         if sticker.isAnimated {
             // Copies from before 160 px have 96, which is still enough for the smallest cells.
@@ -59,14 +62,19 @@ private struct StickerPlayback: UIViewRepresentable {
             coordinator.playback = Task { [weak view] in
                 let url = await StickerThumbnailDecoder.shared.animationURL(for: sticker, preferringPlaybackFrom: playbackPixels)
                 guard !Task.isCancelled, let view else { return }
-                view.configure(url: url, poster: view.image, pixels: pixels, repeatForever: true)
+                if !continues { view.configure(url: url, poster: view.image, pixels: pixels, repeatForever: true) }
+                else if let url { view.continuePlaying(with: url, pixels: pixels) }
             }
         }
+        // A poster is the first frame. Under a GIF that goes on, it would only ever step back to it.
+        guard !continues else { return }
         coordinator.poster = Task { [weak view] in
             let poster = await images.thumbnailAsync(for: sticker, pixels: pixels)
             guard !Task.isCancelled, let view else { return }
-            if let poster { view.replacePoster(poster) }
-            else { view.setPoster(UIImage(systemName: "exclamationmark.triangle")) }
+            if let poster { view.replacePoster(poster); return }
+            let warning = UIImage(systemName: "exclamationmark.triangle")
+            // The picture of an older revision must not hide that this one cannot be read.
+            if previous == sticker { view.setPoster(warning) } else { view.replacePoster(warning) }
         }
     }
 

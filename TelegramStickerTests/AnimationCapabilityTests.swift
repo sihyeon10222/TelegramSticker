@@ -1,5 +1,6 @@
 import AVFoundation
 import ImageIO
+import SwiftUI
 import UIKit
 import Testing
 @testable import TelegramSticker
@@ -55,6 +56,67 @@ struct AnimationCapabilityTests {
         #expect(!playback.isPlaybackVisible)
         scroll.transform = .identity
         #expect(playback.isPlaybackVisible)
+    }
+
+    private func playback(in view: UIView) -> GIFPlaybackView? {
+        if let view = view as? GIFPlaybackView { return view }
+        for child in view.subviews { if let found = playback(in: child) { return found } }
+        return nil
+    }
+    private func wait(until condition: () -> Bool) async throws {
+        for _ in 0..<100 where !condition() { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(condition())
+    }
+
+    @Test func playingGIFGoesOnWithAnotherFileAndSize() async throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 200, height: 200)
+        let controller = UIViewController()
+        window.rootViewController = controller; window.isHidden = false
+        defer { window.isHidden = true }
+        let playback = GIFPlaybackView(frame: CGRect(x: 20, y: 60, width: 96, height: 96))
+        controller.view.addSubview(playback)
+        let converted = try await TGSConverter.convert(Data(contentsOf: fixture("tgs")))
+        let copy = converted.file.deletingLastPathComponent().appendingPathComponent(UUID().uuidString + ".gif")
+        try FileManager.default.copyItem(at: converted.file, to: copy)
+        defer { playback.stop(); for file in [converted.file, copy] { try? FileManager.default.removeItem(at: file) } }
+        playback.configure(url: converted.file, poster: nil, pixels: 96, repeatForever: true)
+        try await wait { playback.showsFrame }
+        let frame = try #require(playback.image)
+        playback.continuePlaying(with: copy, pixels: 48)
+        #expect(playback.showsFrame && playback.image === frame, "The frame on screen must stay until the next one is decoded.")
+        // A poster that arrives late is the first frame again.
+        playback.replacePoster(UIImage(systemName: "star"))
+        #expect(playback.image === frame)
+        try await wait { playback.image?.cgImage.map { $0.width <= 48 } == true }
+    }
+
+    /// Deleting one sticker gives all the others of the pack new files.
+    @Test func newFilesOfAStickerDoNotEmptyItsCell() async throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let revisions = try [UIColor.red, .blue].enumerated().map { index, color in
+            let url = root.appendingPathComponent("revision-\(index).png")
+            try UIGraphicsImageRenderer(size: CGSize(width: 80, height: 80)).pngData { context in
+                color.setFill(); context.fill(CGRect(x: 0, y: 0, width: 80, height: 80))
+            }.write(to: url)
+            return StickerLargePreview(sticker: Sticker(id: "same-id", name: "own", detail: "own", thumbnailURL: url))
+        }
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 200, height: 200)
+        let host = UIHostingController(rootView: revisions[0])
+        window.rootViewController = host; window.isHidden = false
+        defer { window.isHidden = true }
+        try await wait { playback(in: host.view)?.image != nil }
+        let view = try #require(playback(in: host.view)), before = try #require(view.image)
+        host.rootView = revisions[1]
+        host.view.layoutIfNeeded()
+        #expect(view.image === before)
+        try await wait { view.image != nil && view.image !== before }
+        #expect(playback(in: host.view) === view)
     }
 
     @Test func tgsProducesMovingTransparentGIFAndPNGPoster() async throws {

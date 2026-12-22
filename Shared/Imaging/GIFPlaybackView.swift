@@ -7,7 +7,10 @@ final class GIFPlaybackView: UIImageView {
     private var file: GIFFile?
     private var started = CACurrentMediaTime()
     private var shown = -1
+    /// The frame on screen comes from an older file or size than the one to play now.
+    private var outdated = false
     private var task: Task<Void, Never>?
+    private var opening: Task<Void, Never>?
     private var generation = UUID()
     private var pixels = 96
     private var repeatForever = false
@@ -38,12 +41,29 @@ final class GIFPlaybackView: UIImageView {
             }
         }
     }
+    /// A frame of the GIF is on screen, not just the poster.
+    var showsFrame: Bool { shown >= 0 }
+    /// Goes on with another revision or size of the GIF that is playing. The old file plays until
+    /// the new one is open, and time goes on, so nothing on screen stops or starts over.
+    func continuePlaying(with url: URL, pixels: Int) {
+        if self.pixels != pixels { self.pixels = pixels; outdated = true }
+        guard self.url != url else { return }
+        self.url = url
+        opening?.cancel()
+        opening = Task { [weak self] in
+            guard let file = await GIFFrameDecoder.shared.open(url), let self, !Task.isCancelled else { return }
+            release()
+            self.file = file; outdated = true; failedFrames = 0
+            if window != nil { GIFPlaybackClock.shared.add(self) }
+        }
+    }
     /// Fills an empty view. A frame that is already shown stays.
     func setPoster(_ poster: UIImage?) { if shown < 0, image == nil { image = poster } }
     /// Swaps in a sharper poster while no frame is shown yet.
-    func replacePoster(_ poster: UIImage) { if shown < 0 { image = poster } }
+    func replacePoster(_ poster: UIImage?) { if shown < 0 { image = poster } }
     func stop() {
         generation = UUID(); task?.cancel(); task = nil; url = nil; shown = -1; failedFrames = 0
+        opening?.cancel(); opening = nil; outdated = false
         release()
     }
     private func release() {
@@ -94,7 +114,8 @@ final class GIFPlaybackView: UIImageView {
         let elapsed = max(0, time - started)
         let playbackTime = repeatForever && timeline.duration > 0 ? elapsed.truncatingRemainder(dividingBy: timeline.duration) : elapsed
         let index = UIAccessibility.isReduceMotionEnabled ? 0 : timeline.frame(at: playbackTime)
-        guard index != shown else { return }
+        guard index != shown || outdated else { return }
+        outdated = false
         let generation = generation, pixels = pixels
         task = Task { [weak self] in
             let frame = await GIFFrameDecoder.shared.frame(of: file, index: index, pixels: pixels)

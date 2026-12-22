@@ -25,11 +25,14 @@ struct GalleryStickerPreview: View {
         }
         .appMotion(item.files?.poster != nil || item.files?.animation != nil)
         .aspectRatio(1, contentMode: .fit)
-        .task(id: "\(runnable)-\(reduceMotion)-\(cache.generation)") {
+        // The key too: newer pack information can put another sticker into this very view.
+        .task(id: "\(key)-\(runnable)-\(reduceMotion)-\(cache.generation)") {
             await GalleryPreviewStore.shared.setVisible(key, runnable)
             guard runnable else { return }
             item.load(pack: pack, sticker: sticker, client: client, animate: !reduceMotion)
         }
+        // Only visible files are safe from trimming, so the sticker that was here must not stay listed.
+        .onChange(of: key) { previous, _ in Task { await GalleryPreviewStore.shared.setVisible(previous, false) } }
         // Loading outlives the cell: scrolling away and back must not download and convert again.
         .onDisappear { Task { await GalleryPreviewStore.shared.setVisible(key, false) } }
         .accessibilityHidden(true)

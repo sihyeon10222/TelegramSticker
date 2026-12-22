@@ -14,7 +14,8 @@ final class GalleryCatalogStore {
             .appendingPathComponent("Gallery/catalog-v1.json")
     }
     private var restoreTask: Task<Void, Never>?
-    private var restored = false
+    /// False until the stored list has been read. The built-in one may differ and would be rearranged at once.
+    private(set) var restored = false
     private init() {}
 
     func restore() async {
