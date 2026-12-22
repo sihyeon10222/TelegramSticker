@@ -51,6 +51,20 @@ struct StickerGridLayoutTests {
         #expect(layout.layoutAttributesForElements(in: grid.bounds)?.isEmpty == true)
     }
 
+    /// Large cells on a full keyboard, an iPhone's small ones on the keyboard that floats.
+    @Test(arguments: [(CGFloat(1024), 11), (312, 6)]) func anIPadsColumnsFollowTheKeyboardsWidth(width: CGFloat, columns: Int) throws {
+        let source = GridDataSource(counts: [60])
+        let layout = StickerGridLayout()
+        let grid = UICollectionView(frame: CGRect(x: 0, y: 0, width: width, height: 229), collectionViewLayout: layout)
+        grid.traitOverrides.userInterfaceIdiom = .pad
+        grid.updateTraitsIfNeeded()
+        try #require(grid.traitCollection.userInterfaceIdiom == .pad)
+        grid.register(UICollectionViewCell.self, forCellWithReuseIdentifier: "cell")
+        grid.dataSource = source; grid.reloadData(); grid.layoutIfNeeded()
+        let tops = try (0..<60).map { try #require(layout.layoutAttributesForItem(at: IndexPath(item: $0, section: 0))).frame.minY }
+        #expect(tops.filter { $0 == 0 }.count == columns)
+    }
+
     @Test func positionShowsTheSameStickerWithOtherColumnsAndRows() throws {
         let source = GridDataSource(counts: [60, 200])
         let layout = StickerGridLayout()

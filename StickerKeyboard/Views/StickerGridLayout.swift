@@ -22,7 +22,7 @@ final class StickerGridLayout: UICollectionViewLayout {
         let width = max(1, view.bounds.width - view.contentInset.left - view.contentInset.right)
         let height = max(1, view.bounds.height - view.contentInset.top - view.contentInset.bottom)
         let accessible = view.traitCollection.preferredContentSizeCategory.isAccessibilityCategory
-        let pad = view.traitCollection.userInterfaceIdiom == .pad
+        let pad = view.traitCollection.userInterfaceIdiom == .pad && !SystemKeyboardHeight.isFloating(width: width, pad: true)
         columns = accessible ? max(1, Int((width + spacing) / 102)) :
             (pad ? max(1, Int((width + spacing) / 88)) :
             max(1, min(Int((width + spacing) / 46), max(7, Int((width + spacing) / 58)))))

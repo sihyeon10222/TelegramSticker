@@ -12,10 +12,15 @@ nonisolated enum SystemKeyboardHeight {
         let letters: CGFloat, suggestions: CGFloat
     }
 
+    /// The small keyboard that an iPad floats above the app. It looks and measures the same however
+    /// large the iPad is and whichever way it is turned.
+    static func isFloating(width: CGFloat, pad: Bool) -> Bool { pad && width > 0 && width < 400 }
+
     /// - Parameter suggestions: whether the system keyboard shows its suggestion bar.
-    static func requested(screen: CGSize, landscape: Bool, pad: Bool, suggestions: Bool) -> CGFloat {
+    static func requested(screen: CGSize, landscape: Bool, pad: Bool, floating: Bool = false, suggestions: Bool) -> CGFloat {
         let width = min(screen.width, screen.height), height = max(screen.width, screen.height)
-        if pad { // The shortcut bar stays, whatever the field asks for.
+        if floating { return 225.5 + (suggestions ? 44 : 0) }
+        if pad { // Docked, the shortcut bar stays, whatever the field asks for.
             return width >= 1000 ? (landscape ? 423 : 328) : (landscape ? 353 : 265)
         }
         let metrics = phone(width: width, height: height, landscape: landscape)

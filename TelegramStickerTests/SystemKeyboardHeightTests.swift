@@ -21,7 +21,7 @@ struct SystemKeyboardHeightTests {
         Device(name: "iPhone Duo, outer", screen: CGSize(width: 466, height: 678), pad: false, portrait: (304, 265, 37), landscape: (230, 193, 23)),
         Device(name: "iPhone Duo, inner", screen: CGSize(width: 669, height: 951), pad: false, portrait: (350, 311, 75), landscape: (264, 227, 23)),
         Device(name: "iPad mini", screen: CGSize(width: 756, height: 1158), pad: true, portrait: (340, 340, 75), landscape: (428, 428, 75)),
-        Device(name: "iPad Pro 11", screen: CGSize(width: 834, height: 1210), pad: true, portrait: (340, 340, 75), landscape: nil),
+        Device(name: "iPad Pro 11", screen: CGSize(width: 834, height: 1210), pad: true, portrait: (340, 340, 75), landscape: (428, 428, 75)),
         Device(name: "iPad Pro 13", screen: CGSize(width: 1032, height: 1376), pad: true, portrait: (403, 403, 75), landscape: (498, 498, 75))
     ]
 
@@ -36,5 +36,21 @@ struct SystemKeyboardHeightTests {
         guard let landscape = device.landscape else { return }
         #expect(total(true, true, landscape.2) == landscape.0, "\(device.name)")
         #expect(total(true, false, landscape.2) == landscape.1, "\(device.name)")
+    }
+
+    /// Measured on an iPad Pro 13: the small keyboard is as tall lying down as upright.
+    @Test(arguments: [false, true]) func theFloatingKeyboardIsAsTallAsTheSystems(landscape: Bool) {
+        for device in Self.devices where device.pad {
+            for (suggestions, height) in [(true, 269.5), (false, 225.5)] as [(Bool, CGFloat)] {
+                #expect(SystemKeyboardHeight.requested(screen: device.screen, landscape: landscape, pad: true, floating: true, suggestions: suggestions) == height)
+            }
+        }
+    }
+
+    @Test func onlyTheSmallKeyboardOfAnIPadFloats() {
+        #expect(SystemKeyboardHeight.isFloating(width: 320, pad: true))
+        #expect(!SystemKeyboardHeight.isFloating(width: 744, pad: true))
+        #expect(!SystemKeyboardHeight.isFloating(width: 320, pad: false))
+        #expect(!SystemKeyboardHeight.isFloating(width: 0, pad: true), "Not laid out yet")
     }
 }

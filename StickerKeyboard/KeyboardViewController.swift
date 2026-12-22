@@ -339,6 +339,11 @@ final class KeyboardViewController: UIInputViewController {
         topGap.appeared(at: height, usual: [true, false].map(systemKeyboardHeight), added: added, afterEmoji: afterEmoji)
     }
 
+    /// Known from the first size on. Before that the view can still have the width of another keyboard.
+    private var isFloating: Bool {
+        !awaitsFirstSize && SystemKeyboardHeight.isFloating(width: view.bounds.width, pad: screenGeometry.pad)
+    }
+
     private var preferredKeyboardHeight: CGFloat { systemKeyboardHeight + addedHeight }
 
     private var systemKeyboardHeight: CGFloat {
@@ -351,7 +356,7 @@ final class KeyboardViewController: UIInputViewController {
     private func systemKeyboardHeight(suggestions: Bool) -> CGFloat {
         let geometry = screenGeometry
         let height = SystemKeyboardHeight.requested(screen: geometry.size, landscape: geometry.landscape,
-                                                    pad: geometry.pad, suggestions: suggestions)
+                                                    pad: geometry.pad, floating: isFloating, suggestions: suggestions)
         return traitCollection.preferredContentSizeCategory.isAccessibilityCategory ? max(380, height) : height
     }
 
