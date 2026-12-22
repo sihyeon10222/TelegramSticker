@@ -42,7 +42,7 @@ TelegramSticker/
 └── Resources/         에셋, 개인정보 매니페스트, 라이선스 고지
 StickerKeyboard/
 ├── KeyboardViewController.swift  수명 주기, 높이, 권한, 메뉴
-├── State/             선택, 최근 사용, 팩 순서, 스크롤 위치
+├── State/             선택, 최근 사용, 팩 순서, 스크롤 위치, 위쪽 여백
 ├── Interaction/       목록 읽기, 페이지 넘김, 순서 바꾸기, 복사
 └── Views/             그리드, 탭, 안내 문구, 높이표
 Shared/                앱과 키보드가 함께 쓰는 모델, 저장소 읽기, 이미지·GIF, 복사
@@ -83,7 +83,7 @@ docs/branding/         앱 아이콘 원본
 | 선택 모드의 아래쪽 버튼 | `UI/SelectionBar.swift` |
 | GIF 재생 | `Shared/Imaging/GIFFrameDecoder.swift`, `GIFPlaybackView.swift` |
 | 키보드 페이지 넘김 / 탭 | `StickerKeyboard/Interaction/PackPager.swift` / `Views/PackTabStrip.swift` |
-| 키보드 높이 | `StickerKeyboard/Views/SystemKeyboardHeight.swift` |
+| 키보드 높이 / 위쪽 여백 | `StickerKeyboard/Views/SystemKeyboardHeight.swift` / `State/SystemTopGap.swift` |
 | Mac 팝업 | `MacDesktop/Picker/PickerController.swift` |
 | 서버 | `backend/worker/README.md` |
 
@@ -117,7 +117,7 @@ UserDefaults 키: `hasCompletedOnboarding`, `library.*`, `keyboard.*`, `mac.*`
 - **용량 최적화는 바로 적용**합니다. 팩 메뉴에서 원본을 다시 받아 되돌립니다.
 - **삭제 확인은 화면 전체 alert**입니다. 분할 화면 안의 팝오버를 닫으면 다음 팩의 제목이 사라집니다. 목록의 밀어서 삭제 버튼에도 destructive 역할을 주지 않습니다. 줄이 먼저 사라지며 확인 창까지 닫힙니다.
 - **탭 막대에만 compact 크기 클래스**를 줍니다. iPad와 Mac에서 탭을 아래에 두기 위해서이고, 각 화면은 실제 값을 돌려받습니다.
-- **키보드 높이는 기종별 시스템 키보드를 재서 만든 표**입니다. 세로 모드 위쪽 17pt는 iOS가 비우고 잘라내므로 여백을 더하지 않습니다.
+- **키보드 높이는 기종별 시스템 키보드를 재서 만든 표**입니다. 세로 모드에서 iOS는 위에 17pt를 비우는데, 앱에서 우리 키보드가 처음 뜰 때는 비우지 않습니다. `SystemTopGap`이 그 경우를 알아내 높이를 똑같이 맞춥니다. 이모지 키보드에서 넘어온 직후만 4pt 큽니다.
 - **키보드 배경은 1% 불투명**합니다. 완전히 투명하면 스티커의 빈 부분이 터치를 받지 못합니다.
 - **Mac 앱은 Dock 아이콘 없이** 메뉴 막대에서 기다립니다.
 - **서버의 HTTP 계약은 고정**입니다. 설치된 앱이 이미 배포된 서버와 통신합니다.

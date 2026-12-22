@@ -22,6 +22,12 @@ nonisolated enum SystemKeyboardHeight {
         return metrics.letters + (suggestions ? metrics.suggestions : 0)
     }
 
+    /// What `SystemTopGap` is about, where iOS leaves it: above iPhones in portrait, except the
+    /// wide inner screen of an iPhone Duo.
+    static func topGap(screen: CGSize, landscape: Bool, pad: Bool) -> CGFloat {
+        pad || landscape || min(screen.width, screen.height) >= 600 ? 0 : 17
+    }
+
     private static func phone(width: CGFloat, height: CGFloat, landscape: Bool) -> Metrics {
         switch height / width {
         case ..<1.6: // iPhone Duo: inner screen when wide, outer screen otherwise

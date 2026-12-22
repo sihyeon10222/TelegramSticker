@@ -24,6 +24,9 @@ final class KeyboardViewController: UIInputViewController {
     private var tabHeight: NSLayoutConstraint?
     private var globeHeight: NSLayoutConstraint?
     private var keyboardHeight: NSLayoutConstraint?
+    private var topGap = SystemTopGap(saved: .standard)
+    /// Until iOS gives the view its first keyboard size. Before that it has the size of the screen.
+    private var awaitsFirstSize = true
 
     var presentationActive = false
     /// From the start of an appearance until its first frame is complete.
@@ -45,7 +48,8 @@ final class KeyboardViewController: UIInputViewController {
 
     override func loadView() {
         beginPresentationPreparation()
-        let requestedHeight = preferredKeyboardHeight
+        // Without the missing space, so that the first size iOS answers with cannot be mistaken for this one.
+        let requestedHeight = systemKeyboardHeight
         let keyboard = UIInputView(
             frame: CGRect(x: 0, y: 0, width: 0, height: requestedHeight),
             inputViewStyle: .keyboard
@@ -190,6 +194,7 @@ final class KeyboardViewController: UIInputViewController {
 
     override func viewWillLayoutSubviews() {
         super.viewWillLayoutSubviews()
+        noticeFirstSize()
         if keyboardHeight?.constant != preferredKeyboardHeight {
             updateContentMetrics()
         }
@@ -230,6 +235,12 @@ final class KeyboardViewController: UIInputViewController {
         }
     }
 
+    override func textDidChange(_ textInput: (any UITextInput)?) {
+        super.textDidChange(textInput)
+        // Another field may have no suggestion bar. Follow at once, not at the next layout.
+        if keyboardHeight?.constant != preferredKeyboardHeight { view.setNeedsLayout() }
+    }
+
     override func viewWillTransition(to size: CGSize, with coordinator: any UIViewControllerTransitionCoordinator) {
         super.viewWillTransition(to: size, with: coordinator)
         strip.finishDrag(commit: false)
@@ -241,6 +252,12 @@ final class KeyboardViewController: UIInputViewController {
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        // The view can disappear twice. After the first time it has no window.
+        if view.window != nil {
+            topGap.disappeared(animated: animated)
+            topGap.save(in: .standard)
+        }
+        awaitsFirstSize = true
         preparingPresentation = false
         finishFirstPosterMeasurement(outcome: "disappearedBeforePoster")
         presentationActive = false
@@ -285,12 +302,38 @@ final class KeyboardViewController: UIInputViewController {
         return (screenSize, landscape, idiom == .pad)
     }
 
-    private var preferredKeyboardHeight: CGFloat {
+    /// The space to add when iOS leaves none.
+    private var missingTopGap: CGFloat {
+        guard topGap.isMissing, !awaitsFirstSize else { return 0 }
+        return systemTopGap
+    }
+
+    private var systemTopGap: CGFloat {
+        let geometry = screenGeometry
+        let gap = SystemKeyboardHeight.topGap(screen: geometry.size, landscape: geometry.landscape, pad: geometry.pad)
+        return gap > 0 ? gap - 1 / max(1, traitCollection.displayScale) : 0
+    }
+
+    private func noticeFirstSize() {
+        let height = view.bounds.height, geometry = screenGeometry
+        guard awaitsFirstSize, view.window != nil, height > 0, height < geometry.size.height * 0.9 else { return }
+        awaitsFirstSize = false
+        let gap = systemTopGap
+        guard gap > 0 else { return }
+        topGap.appeared(at: height, usual: [true, false].map {
+            SystemKeyboardHeight.requested(screen: geometry.size, landscape: false, pad: false, suggestions: $0)
+        }, added: gap)
+    }
+
+    private var preferredKeyboardHeight: CGFloat { systemKeyboardHeight + missingTopGap }
+
+    private var systemKeyboardHeight: CGFloat {
         let accessible = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
         let geometry = screenGeometry
-        // The system keyboard drops its suggestion bar only when a field turns off both.
+        // The system keyboard drops its suggestion bar when a field turns off both. For links,
+        // turning off autocorrection is enough.
         let proxy = textDocumentProxy
-        let suggestions = proxy.autocorrectionType != .no || proxy.spellCheckingType != .no
+        let suggestions = proxy.autocorrectionType != .no || (proxy.spellCheckingType != .no && proxy.keyboardType != .URL)
         let height = SystemKeyboardHeight.requested(screen: geometry.size, landscape: geometry.landscape,
                                                     pad: geometry.pad, suggestions: suggestions)
         return accessible ? max(380, height) : height
@@ -300,10 +343,9 @@ final class KeyboardViewController: UIInputViewController {
         if keyboardHeight?.constant != preferredKeyboardHeight {
             keyboardHeight?.constant = preferredKeyboardHeight
         }
-        // In portrait, iOS already leaves 17 pt above an iPhone extension and clips anything
-        // drawn there. Do not add to it.
+        // In portrait, iOS leaves space above an iPhone extension. Only add it when it is missing.
         let geometry = screenGeometry
-        topInset?.constant = geometry.pad || geometry.landscape ? outerInset : 0
+        topInset?.constant = geometry.pad || geometry.landscape ? outerInset : missingTopGap
         images.maximumPixelSize = traitCollection.preferredContentSizeCategory.isAccessibilityCategory ? 256 : 160
         updateSwitchKey()
         pager.invalidateGrids()
