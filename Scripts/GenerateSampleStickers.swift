@@ -1,5 +1,5 @@
 // Run on macOS: swift Scripts/GenerateSampleStickers.swift
-// Original geometric test fixtures, dedicated to this project under CC0-1.0.
+// Original geometric images for the DEBUG fixtures and unit tests, dedicated to this project under CC0-1.0.
 // Each PNG is RGBA: transparent background, opaque shapes, and antialiased/partial-alpha pixels.
 import Foundation
 import CoreGraphics
@@ -7,7 +7,7 @@ import ImageIO
 import UniformTypeIdentifiers
 
 let projectRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-let output = projectRoot.appendingPathComponent("StickerSamples/Resources", isDirectory: true)
+let output = projectRoot.appendingPathComponent("TelegramSticker/DebugSupport", isDirectory: true)
 try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
 
 func color(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat, _ a: CGFloat = 1) -> CGColor {

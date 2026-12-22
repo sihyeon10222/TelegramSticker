@@ -17,6 +17,12 @@ iOS 앱의 스티커 가져오기를 돕는 Cloudflare Worker입니다. Telegram
 | `GET /v1/packs/{name}/assets/{id}?variant=original\|thumbnail` | 필요 | 파일 본문 | `ASSET_LIMIT` |
 | `GET /v1/gallery` | 필요 | 추천 팩 목록 | `PACK_LIMIT` |
 
+갤러리 응답은 아래 형식입니다. `packs`의 순서가 화면 순서이고, `revision`은 `name`들을 줄바꿈으로 이은 문자열의 SHA-256입니다. 앱은 이 값과 이름 형식을 검사해서 어긋나면 마지막 정상 목록을 유지합니다.
+
+```json
+{"schemaVersion": 1, "revision": "<64자리 16진수>", "packs": [{"name": "sample_pack", "link": "https://t.me/addstickers/sample_pack"}]}
+```
+
 오류는 `{"error":{"code":"…","retryable":false}}` 형식이고, 429에는 `Retry-After`가 붙습니다.
 
 | 상태 | 코드 |

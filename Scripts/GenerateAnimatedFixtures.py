@@ -3,6 +3,7 @@ from pathlib import Path
 from fractions import Fraction
 import gzip
 import json
+import shutil
 import av
 from PIL import Image, ImageDraw
 
@@ -54,11 +55,8 @@ raw = oversized.read_bytes()
 assert raw.count(b"\xb0\x82\x03\x00") == 1
 oversized.write_bytes(raw.replace(b"\xb0\x82\x03\x00", b"\xb0\x82\x02\x00", 1))
 
-import shutil
-app_samples = folder.parents[1] / "TelegramSticker" / "Resources" / "AnimationSamples"
-app_samples.mkdir(parents=True, exist_ok=True)
-for ext in ["tgs", "webm"]:
-    shutil.copyfile(folder / ("moving-circle." + ext), app_samples / ("moving-circle." + ext))
+# The DEBUG keyboard fixture in the app converts the same file.
+shutil.copyfile(folder / "moving-circle.tgs", folder.parents[1] / "TelegramSticker/DebugSupport/moving-circle.tgs")
 
 # Older official packs contain >3-second clips. Preserve duration while sampling
 # 94 source frames down to the fixed 90-frame GIF budget.
