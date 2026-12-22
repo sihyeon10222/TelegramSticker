@@ -27,6 +27,10 @@
 		BC3000020000000000000015 /* StickerKeyboard/Views/KeyboardMotion.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC3000010000000000000015 /* StickerKeyboard/Views/KeyboardMotion.swift */; };
 		DD5000000000000000000002 /* MacDesktop/DesktopBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD5000000000000000000001 /* MacDesktop/DesktopBridge.swift */; platformFilter = maccatalyst; };
 		DD500000000000000000000D /* StickerBridgeDesktop.bundle in Embed Mac Desktop */ = {isa = PBXBuildFile; fileRef = DD5000000000000000000003 /* StickerBridgeDesktop.bundle */; platformFilter = maccatalyst; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		DD6000020000000000000001 /* MacDesktop/DesktopBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD5000000000000000000001 /* MacDesktop/DesktopBridge.swift */; };
+		DD6000020000000000000002 /* MacDesktop/Picker/PickerModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD6000010000000000000002 /* MacDesktop/Picker/PickerModel.swift */; };
+		DD6000020000000000000003 /* MacDesktop/Picker/PickerGridGeometry.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD6000010000000000000003 /* MacDesktop/Picker/PickerGridGeometry.swift */; };
+		DD6000020000000000000004 /* MacDesktop/Picker/PickerPlacement.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD6000010000000000000004 /* MacDesktop/Picker/PickerPlacement.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -103,6 +107,9 @@
 		BC3000010000000000000015 /* StickerKeyboard/Views/KeyboardMotion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StickerKeyboard/Views/KeyboardMotion.swift; sourceTree = SOURCE_ROOT; };
 		DD5000000000000000000001 /* MacDesktop/DesktopBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacDesktop/DesktopBridge.swift; sourceTree = SOURCE_ROOT; };
 		DD5000000000000000000003 /* StickerBridgeDesktop.bundle */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; path = StickerBridgeDesktop.bundle; sourceTree = BUILT_PRODUCTS_DIR; };
+		DD6000010000000000000002 /* MacDesktop/Picker/PickerModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacDesktop/Picker/PickerModel.swift; sourceTree = SOURCE_ROOT; };
+		DD6000010000000000000003 /* MacDesktop/Picker/PickerGridGeometry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacDesktop/Picker/PickerGridGeometry.swift; sourceTree = SOURCE_ROOT; };
+		DD6000010000000000000004 /* MacDesktop/Picker/PickerPlacement.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacDesktop/Picker/PickerPlacement.swift; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -188,6 +195,7 @@
 				1C6F08243078037500577D61 /* TelegramSticker */,
 				1C6F08323078037600577D61 /* TelegramStickerTests */,
 				BC3000030000000000000001 /* Keyboard test sources */,
+				DD6000030000000000000001 /* Mac popup test sources */,
 				1C6F083C3078037600577D61 /* TelegramStickerUITests */,
 				1C6F084F307803AA00577D61 /* StickerKeyboard */,
 				BA1000010000000000000002 /* Shared */,
@@ -229,6 +237,16 @@
 				BC3000010000000000000015 /* StickerKeyboard/Views/KeyboardMotion.swift */,
 			);
 			name = "Keyboard test sources";
+			sourceTree = "<group>";
+		};
+		DD6000030000000000000001 /* Mac popup test sources */ = {
+			isa = PBXGroup;
+			children = (
+				DD6000010000000000000002 /* MacDesktop/Picker/PickerModel.swift */,
+				DD6000010000000000000003 /* MacDesktop/Picker/PickerGridGeometry.swift */,
+				DD6000010000000000000004 /* MacDesktop/Picker/PickerPlacement.swift */,
+			);
+			name = "Mac popup test sources";
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -433,6 +451,10 @@
 				BC3000020000000000000003 /* StickerKeyboard/State/RecentStickerStore.swift in Sources */,
 				BC3000020000000000000004 /* StickerKeyboard/Views/StickerGridLayout.swift in Sources */,
 				BC3000020000000000000005 /* StickerKeyboard/Views/SystemKeyboardHeight.swift in Sources */,
+				DD6000020000000000000001 /* MacDesktop/DesktopBridge.swift in Sources */,
+				DD6000020000000000000002 /* MacDesktop/Picker/PickerModel.swift in Sources */,
+				DD6000020000000000000003 /* MacDesktop/Picker/PickerGridGeometry.swift in Sources */,
+				DD6000020000000000000004 /* MacDesktop/Picker/PickerPlacement.swift in Sources */,
 				BC3000020000000000000006 /* StickerKeyboard/State/KeyboardState.swift in Sources */,
 				BC3000020000000000000007 /* StickerKeyboard/State/KeyboardScrollStore.swift in Sources */,
 				BC3000020000000000000008 /* StickerKeyboard/State/KeyboardLibraryCache.swift in Sources */,

@@ -67,7 +67,7 @@ struct OnboardingView: View {
     }
 
     #if targetEnvironment(macCatalyst)
-    private var shortcut: String { MacDesktopCoordinator.shared.settings["shortcut"] as? String ?? "⌥⇧S" }
+    private var shortcut: String { MacDesktopCoordinator.shared.desktopSettings?.shortcut ?? "⌥⇧S" }
     #else
     private var keyboardGuide: some View {
         ScrollView {

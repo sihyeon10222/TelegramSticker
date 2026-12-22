@@ -39,12 +39,7 @@ struct ContentView: View {
         .modifier(LibrarySync())
         #if targetEnvironment(macCatalyst)
         .focusedSceneValue(\.appRouter, router)
-        .onReceive(NotificationCenter.default.publisher(for: .macOpenManagement)) { _ in router.tab = .settings }
-        .onAppear {
-            guard MacDesktopCoordinator.shared.managementPending else { return }
-            MacDesktopCoordinator.shared.managementPending = false
-            router.tab = .settings
-        }
+        .background { MacSettingsRequestReader { router.tab = .settings } }
         .task(id: hasCompletedOnboarding) {
             if hasCompletedOnboarding, !LibraryActivity.shared.isBusy { await ImportModel.resumeInterrupted() }
         }

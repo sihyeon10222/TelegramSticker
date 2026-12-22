@@ -92,7 +92,7 @@ actor ImportJobCache {
         // and ~/Documents. A build that lost its entitlements must not empty them.
         if ProcessInfo.processInfo.environment["APP_SANDBOX_CONTAINER_ID"] == nil { owned = [root] }
         for caches in fm.urls(for: .cachesDirectory, in: .userDomainMask) {
-            try? fm.removeItem(at: caches.appendingPathComponent("StickerBridgeClipboard"))
+            try? fm.removeItem(at: caches.appendingPathComponent(DesktopClipboard.folder))
         }
         #endif
         for directory in owned where fm.fileExists(atPath: directory.path) {
