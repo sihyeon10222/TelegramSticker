@@ -54,10 +54,12 @@ struct StorageSettingsView: View {
                 .accessibilityIdentifier("optimizeStorage")
         }
         .sheet(isPresented: $optimization) { OptimizationView(request: OptimizationRequest()) }
-        .task {
-            while !Task.isCancelled {
+        // Measuring walks every installed file. Repeat it only while work changes the sizes.
+        .task(id: "\(ImportActivity.shared.libraryChangeID)-\(ImportActivity.shared.count)") {
+            await refresh()
+            while ImportActivity.shared.count > 0 {
+                do { try await Task.sleep(for: .seconds(5)) } catch { return }
                 await refresh()
-                do { try await Task.sleep(for: .seconds(2)) } catch { return }
             }
         }
         if let message { Text(message).font(.caption).foregroundStyle(.secondary) }
@@ -103,7 +105,7 @@ struct StorageSettingsView: View {
         busy = await ImportJobCache.shared.isActive(root: jobs)
         let jobs = jobs
         let values = await Task.detached { () -> (Int64, Int64)? in
-            guard let reader = try? LibraryReader.shared(), let snapshot = try? reader.snapshot(), snapshot.warnings.isEmpty else { return nil }
+            guard let reader = try? LibraryReader.shared() else { return nil }
             func bytes(_ url: URL) -> Int64 {
                 let enumerator = FileManager.default.enumerator(at: url, includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey, .isSymbolicLinkKey])
                 var total: Int64 = 0
@@ -114,12 +116,16 @@ struct StorageSettingsView: View {
                 }
                 return total
             }
-            let index = try? reader.index()
-            let installed = (index?.packs ?? []).reduce(Int64(0)) { sum, ref in
+            // A damaged library is exactly when its data has to stay deletable.
+            guard let index = try? reader.index() else {
+                return (bytes(reader.root.appendingPathComponent("packs")),
+                    bytes(reader.root.appendingPathComponent("staging")) + bytes(jobs) + AppDisposableCache.bytes())
+            }
+            let installed = index.packs.reduce(Int64(0)) { sum, ref in
                 sum + bytes(reader.root.appendingPathComponent(ref.manifestPath).deletingLastPathComponent())
             }
             let fm = FileManager.default
-            let keep = Set((index?.packs ?? []).map { String($0.manifestPath.dropLast("/manifest.json".count)) })
+            let keep = Set(index.packs.map { String($0.manifestPath.dropLast("/manifest.json".count)) })
             var disposable = bytes(reader.root.appendingPathComponent("staging"))
             for pack in (try? fm.contentsOfDirectory(at: reader.root.appendingPathComponent("packs"), includingPropertiesForKeys: nil)) ?? [] {
                 for revision in (try? fm.contentsOfDirectory(at: pack, includingPropertiesForKeys: nil)) ?? [] {

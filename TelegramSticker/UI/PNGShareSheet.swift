@@ -1,3 +1,4 @@
+import LinkPresentation
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
@@ -14,6 +15,13 @@ private final class PNGActivityItem: NSObject, UIActivityItemSource {
                                 itemForActivityType activityType: UIActivity.ActivityType?) -> Any? { data }
     func activityViewController(_ activityViewController: UIActivityViewController,
                                 dataTypeIdentifierForActivityType activityType: UIActivity.ActivityType?) -> String { type }
+    /// Raw data has no preview of its own; the sheet header would stay empty.
+    func activityViewControllerLinkMetadata(_ activityViewController: UIActivityViewController) -> LPLinkMetadata? {
+        let metadata = LPLinkMetadata()
+        metadata.title = type == "public.png" ? "스티커 이미지" : "움직이는 스티커"
+        if let image = UIImage(data: data) { metadata.iconProvider = NSItemProvider(object: image) }
+        return metadata
+    }
 }
 
 struct PNGShareSheet: UIViewControllerRepresentable {

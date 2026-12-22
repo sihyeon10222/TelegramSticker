@@ -13,6 +13,8 @@ struct PackUpdatesView: View {
     @State private var client: WorkerClient?
     @State private var applying: ImportModel?
     @State private var error: String?
+    @State private var loaded = false
+    @State private var reloadGeneration = 0
     @Environment(\.dismiss) private var dismiss
     private var service: PackUpdateService { .shared }
     private var updates: [PackUpdateEntry] { packs.compactMap { service.entries[$0.id] }.filter { $0.difference.hasChanges } }
@@ -25,7 +27,7 @@ struct PackUpdatesView: View {
                 LazyVStack(alignment: .leading, spacing: 20) {
                     if service.isChecking { ProgressView(service.status ?? "업데이트 확인 중") }
                     if let error { Text(error).foregroundStyle(.red) }
-                    if updates.isEmpty, !service.isChecking {
+                    if updates.isEmpty, loaded, !service.isChecking {
                         Text(failedPacks.isEmpty ? "업데이트할 내용이 없어요." : "일부 팩을 확인하지 못했어요.")
                             .font(.subheadline).foregroundStyle(.secondary)
                     }
@@ -63,9 +65,13 @@ struct PackUpdatesView: View {
                 await reload()
                 if request.checkOnOpen {
                     await service.check(packs: packs)
+                    // The check outlives this screen. After it closes, the user may
+                    // already have started a new selection behind it.
+                    guard !Task.isCancelled else { return }
                     onCheckCompleted()
                 }
             }
+            .onDisappear { GalleryPreviewState.shared.cancelLoading() }
         }.appModalBackground()
         .workNotificationScreen("packUpdates")
     }
@@ -88,8 +94,14 @@ struct PackUpdatesView: View {
     }
 
     private func reload() async {
+        reloadGeneration += 1
+        let generation = reloadGeneration
+        defer { loaded = true }
         do {
-            let all = try await Task.detached { try LibraryReader.shared().snapshot(resolvingFiles: false).packs }.value
+            let all = try await LibrarySnapshotLoader.shared.loadShared().snapshot.packs
+            // Batch installs publish repeatedly; an older read must not win.
+            guard generation == reloadGeneration else { return }
+            error = nil
             packs = all.filter { $0.telegramName != nil && (request.packIDs == nil || request.packIDs!.contains($0.id)) }
             await service.restore(packs: all)
         } catch { self.error = error.localizedDescription }
@@ -98,8 +110,10 @@ struct PackUpdatesView: View {
     private func apply(_ entries: [PackUpdateEntry]) {
         Task {
             guard let writer = LibraryWriter.shared else { error = LibraryError.unavailable.localizedDescription; return }
-            applying = await ImportModel.beginUpdates(entries, writer: writer)
-            if applying == nil { error = "업데이트를 시작하지 못했어요. 진행 중인 작업과 연결 상태를 확인해 주세요." }
+            error = nil
+            let started = await ImportModel.beginUpdates(entries, writer: writer)
+            if let started { applying = started }
+            else if applying == nil { error = "업데이트를 시작하지 못했어요. 진행 중인 작업과 연결 상태를 확인해 주세요." }
         }
     }
 }

@@ -41,6 +41,7 @@ struct GalleryView: View {
     @State private var selectionGeneration = 0
     private var selectableIDs: [String] { catalog.packs.filter { !installed.contains($0.id.lowercased()) }.map(\.id) }
     @State private var installed = Set<String>()
+    @State private var installedGeneration = 0
     @State private var client: WorkerClient?
     @State private var installation: GalleryInstallation?
     @State private var error: String?
@@ -84,7 +85,10 @@ struct GalleryView: View {
                 }.padding([.top, .horizontal], 16).padding(.bottom, 12)
                     .frame(maxWidth: 1040, alignment: .leading).frame(maxWidth: .infinity)
             }
-            .refreshable { if let client { await catalog.refresh(client: client, force: true) } }
+            .refreshable {
+                GalleryPreviewState.shared.retryFailed()
+                if let client { await catalog.refresh(client: client, force: true) }
+            }
             .navigationTitle("갤러리")
             .toolbar {
                 Button(selected.isEmpty ? "전체 선택" : "선택 해제") {
@@ -140,11 +144,13 @@ struct GalleryView: View {
     }
 
     private func refreshInstalled() async {
-        let names = await Task.detached { () -> Set<String> in
-            guard let reader = try? LibraryReader.shared(), let snapshot = try? reader.snapshot(resolvingFiles: false) else { return [] }
-            return Set(snapshot.packs.filter { ($0.pendingStickerIDs ?? []).isEmpty }
-                .compactMap { $0.telegramName?.lowercased() })
-        }.value
+        installedGeneration += 1
+        let generation = installedGeneration
+        // A failed or superseded read must not mark installed packs as missing.
+        guard let snapshot = try? await LibrarySnapshotLoader.shared.loadShared().snapshot,
+              generation == installedGeneration else { return }
+        let names = Set(snapshot.packs.filter { ($0.pendingStickerIDs ?? []).isEmpty }
+            .compactMap { $0.telegramName?.lowercased() })
         installed = names
         selected = Set(selected.filter { !names.contains($0.lowercased()) })
     }
@@ -208,12 +214,12 @@ private struct GalleryPackCard: View {
             guard !Task.isCancelled, let client else { return }
             // Publish durable metadata before waiting for a freshness check.
             if let cached = await GalleryMetadataStore.shared.cached(name: entry.id) {
-                previewCache.metadata[entry.id] = cached; previewUnavailable = false
+                previewCache.setMetadata(cached, for: entry.id); previewUnavailable = false
             }
             do {
                 let refreshed = try await GalleryMetadataStore.shared.pack(name: entry.id, client: client)
                 try Task.checkCancellation()
-                previewCache.metadata[entry.id] = refreshed; previewUnavailable = false
+                previewCache.setMetadata(refreshed, for: entry.id); previewUnavailable = false
             }
             catch is CancellationError { return }
             catch { previewUnavailable = pack == nil }

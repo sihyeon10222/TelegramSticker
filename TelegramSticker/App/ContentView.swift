@@ -50,6 +50,11 @@ struct ContentView: View {
         .environment(\.activeAppTab, selectedTab)
         #if targetEnvironment(macCatalyst)
         .onReceive(NotificationCenter.default.publisher(for: .macOpenManagement)) { _ in selectedTab = .settings }
+        .onAppear {
+            guard MacDesktopCoordinator.shared.managementPending else { return }
+            MacDesktopCoordinator.shared.managementPending = false
+            selectedTab = .settings
+        }
         #endif
         .environment(\.libraryHomeRequest, libraryHomeRequest)
         .environment(\.libraryUpdatesRequest, libraryUpdatesRequest)
@@ -147,7 +152,11 @@ struct ContentView: View {
             Task { await LibrarySyncService.shared.synchronize() }
         }
         .onChange(of: LibrarySyncService.shared.changeID) { _, _ in SyncDownloadCoordinator.shared.reconcile() }
-        .onChange(of: hasCompletedOnboarding) { _, complete in if !complete { onboarding = true } else { Task { await resumeMacImportIfNeeded() } } }
+        .onChange(of: hasCompletedOnboarding) { _, complete in 
+            // Every open window follows, including one that did not show the final button.
+            onboarding = !complete
+            if complete { Task { await resumeMacImportIfNeeded() } }
+        }
     }
     private var navigation: some View {
         TabView(selection: $selectedTab) {

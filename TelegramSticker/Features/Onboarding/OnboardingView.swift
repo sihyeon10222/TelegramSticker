@@ -51,13 +51,16 @@ struct OnboardingView: View {
                 .frame(maxWidth: 560, alignment: .leading)
                 .frame(maxWidth: .infinity)
             }
-            .safeAreaInset(edge: .bottom) {
+            .safeAreaInset(edge: .bottom, spacing: 0) {
                 Button("시작하기", action: finish)
                     .appGlassButton(prominent: true)
                     .controlSize(.large)
                     .accessibilityIdentifier("finishOnboarding")
-                    .padding(20)
+                    .padding(.vertical, 12)
                     .frame(maxWidth: .infinity)
+                    // The last lines scroll under the button; without a background they overlap it.
+                    .background(.background)
+                    .overlay(alignment: .top) { Divider() }
             }
             .navigationTitle("StickerBridge")
             .navigationBarTitleDisplayMode(.inline)

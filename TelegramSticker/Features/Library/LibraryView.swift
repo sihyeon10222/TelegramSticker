@@ -57,13 +57,13 @@ struct LibraryView: View {
         Button {
             #if targetEnvironment(macCatalyst)
             commandFocus = true
+            #endif
+            // This button takes the tap before the list does; the list's own
+            // selection only reacts to its circle.
             if editMode.isEditing {
                 if !bulkSelected.insert(pack.id).inserted { bulkSelected.remove(pack.id) }
                 return
             }
-            #else
-            guard !editMode.isEditing else { return }
-            #endif
             selected = pack.id
             compactColumn = .detail
         } label: {
@@ -138,15 +138,6 @@ struct LibraryView: View {
             .foregroundStyle(.red)
                 .disabled(ImportActivity.shared.count > 0)
             }
-        }
-        .confirmationDialog(LibrarySyncService.shared.enabled && LibraryChangeJournal.cloudKitConfigured ? "모든 기기에서 이 팩을 삭제할까요?" : "이 팩을 삭제할까요?", isPresented: Binding(
-            get: { deletingPack?.id == pack.id }, set: { if !$0 { deletingPack = nil } }
-        ), titleVisibility: .visible) {
-            Button("팩 삭제", role: .destructive) {
-                deletingPack = nil
-                Task { await model.delete(ids: [pack.id]) }
-            }
-            .foregroundStyle(.red)
         }
     }
 
@@ -236,16 +227,6 @@ struct LibraryView: View {
                 Button(role: .destructive) { confirmBulkDelete = true } label: { actionLabel("삭제", icon: "trash") }
                     .disabled(bulkSelected.isEmpty || ImportActivity.shared.count > 0)
                     .appGlassButton(prominent: true, tint: .red).accessibilityIdentifier("deleteSelectedPacks")
-                    .confirmationDialog(LibrarySyncService.shared.enabled && LibraryChangeJournal.cloudKitConfigured ? "모든 기기에서 선택한 \(bulkSelected.count)개 팩을 삭제할까요?" : "선택한 \(bulkSelected.count)개 팩을 삭제할까요?", isPresented: $confirmBulkDelete, titleVisibility: .visible) {
-                        Button("선택한 팩 삭제", role: .destructive) {
-                            let ids = Array(bulkSelected)
-                            Task {
-                                await model.delete(ids: ids)
-                                SelectionControls.update { resetSelection() }
-                            }
-                        }
-                        .foregroundStyle(.red)
-                    }
             }
             .font(.subheadline)
             .buttonBorderShape(.capsule)
@@ -298,15 +279,6 @@ struct LibraryView: View {
                                 Button("모든 기기에서 팩 삭제", role: .destructive) { deletingPendingPack = pack.id }
                                 .foregroundStyle(.red)
                             }
-                            .confirmationDialog("모든 기기에서 이 팩을 삭제할까요?", isPresented: Binding(
-                                get: { deletingPendingPack == pack.id }, set: { if !$0 { deletingPendingPack = nil } }
-                            ), titleVisibility: .visible) {
-                                Button("팩 삭제", role: .destructive) {
-                                    deletingPendingPack = nil
-                                    Task { await model.delete(ids: [pack.id]) }
-                                }
-                                .foregroundStyle(.red)
-                            }
                         }
                     }
                 }
@@ -329,6 +301,7 @@ struct LibraryView: View {
                                 Spacer()
                                 Button("삭제", role: .destructive) { Task { await model.delete(ids: [pack.id]) } }
                                 .foregroundStyle(.red)
+                                .disabled(ImportActivity.shared.count > 0)
                             }
                         }
                     }
@@ -350,9 +323,12 @@ struct LibraryView: View {
                                 .labelStyle(.iconOnly).tint(.teal).disabled(pack.telegramName == nil)
                         }
                         .swipeActions(edge: .trailing) {
-                            Button("삭제", systemImage: "trash", role: .destructive) {
+                            // A destructive role makes the list remove the row at once, which
+                            // also dismisses the confirmation attached to that row.
+                            Button("삭제", systemImage: "trash") {
                                 deletingPack = pack
-                            }.labelStyle(.iconOnly).foregroundStyle(.red)
+                            }.labelStyle(.iconOnly).tint(.red)
+                                .disabled(ImportActivity.shared.count > 0)
                         }
                     }
                     .onMove { source, destination in
@@ -483,7 +459,10 @@ struct LibraryView: View {
         .environment(\.horizontalSizeClass, wideLayout ? .regular : systemSizeClass)
         #endif
         .onChange(of: model.packs.map(\.id)) { _, ids in
-            if let selected, !ids.contains(selected) { self.selected = nil }
+            if let selected, !ids.contains(selected) {
+                self.selected = nil
+                if !wideLayout { compactColumn = .sidebar }
+            }
             bulkSelected.formIntersection(ids)
         }
         .onChange(of: wideLayout, initial: true) { _, wide in
@@ -502,6 +481,16 @@ struct LibraryView: View {
             selected = nil
         }
         .onChange(of: PackLinkInbox.shared.received?.id) { _, received in if received == nil { Task { await model.refresh() } } }
+        .modifier(PackDeletionAlerts(pack: $deletingPack, pendingID: $deletingPendingPack,
+            confirmsBulk: $confirmBulkDelete, bulkCount: bulkSelected.count,
+            delete: { ids in Task { await model.delete(ids: ids) } },
+            deleteBulk: {
+                let ids = Array(bulkSelected)
+                Task {
+                    await model.delete(ids: ids)
+                    SelectionControls.update { resetSelection() }
+                }
+            }))
         .sheet(item: $sharingPack) { pack in PackTextShareSheet(text: PackLinkList.links(for: [pack]).joined(separator: "\n")) }
         .sheet(item: $importRequest, onDismiss: { Task { await model.refresh() } }) { request in
             if let writer = model.writer { ImportView(writer: writer, initialPackName: request.name, updating: request.updating, initialLinks: request.links, initialPackTitle: request.title) }
@@ -584,4 +573,43 @@ struct LibraryView: View {
         deletingPack = nil
     }
 
+}
+
+/// Attached to the whole screen, never to a row or toolbar button: dismissing a popover
+/// anchored inside the sidebar leaves the next pack without its navigation title.
+private struct PackDeletionAlerts: ViewModifier {
+    @Binding var pack: PackManifestV1?
+    @Binding var pendingID: String?
+    @Binding var confirmsBulk: Bool
+    let bulkCount: Int
+    let delete: ([String]) -> Void
+    let deleteBulk: () -> Void
+    private var scope: String {
+        LibrarySyncService.shared.enabled && LibraryChangeJournal.cloudKitConfigured ? "모든 기기에서 " : ""
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .alert(scope + "이 팩을 삭제할까요?", isPresented: presence($pack), presenting: pack) { pack in
+                Button("팩 삭제", role: .destructive) {
+                    // A download or optimization may have started while this was open.
+                    // Waiting for the writer would lock the whole list until it finishes.
+                    guard ImportActivity.shared.count == 0 else { return }
+                    delete([pack.id])
+                }
+                Button("취소", role: .cancel) {}
+            } message: { Text($0.title) }
+            .alert("모든 기기에서 이 팩을 삭제할까요?", isPresented: presence($pendingID), presenting: pendingID) { id in
+                Button("팩 삭제", role: .destructive) { delete([id]) }
+                Button("취소", role: .cancel) {}
+            }
+            .alert(scope + "선택한 \(bulkCount)개 팩을 삭제할까요?", isPresented: $confirmsBulk) {
+                Button("선택한 팩 삭제", role: .destructive, action: deleteBulk)
+                Button("취소", role: .cancel) {}
+            }
+    }
+
+    private func presence<Value>(_ value: Binding<Value?>) -> Binding<Bool> {
+        Binding(get: { value.wrappedValue != nil }, set: { if !$0 { value.wrappedValue = nil } })
+    }
 }

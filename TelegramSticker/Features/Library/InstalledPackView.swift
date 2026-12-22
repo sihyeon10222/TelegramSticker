@@ -7,6 +7,7 @@ struct InstalledPackView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.displayScale) private var displayScale
     let landscape: Bool
     let pack: PackManifestV1
     let stickers: [Sticker]
@@ -15,12 +16,14 @@ struct InstalledPackView: View {
     let retry: () -> Void
     let optimize: (Set<String>) -> Void
     let delete: () async -> Void
-    @State private var status = "두 손가락으로 확대하거나 축소할 수 있어요."
+    private static let idleStatus = "두 손가락으로 확대하거나 축소할 수 있어요."
+    @State private var status = InstalledPackView.idleStatus
     @FocusState private var commandFocus: Bool
     @State private var focusedStickerID: String?
     @State private var copyGenerations: [String: Int] = [:]
     @State private var sharedPNG: SharedPNG?
     @State private var permissionWarning = false
+    private static var remindedPermission = false
     @State private var confirmDelete = false
     @State private var confirmStickerDelete = false
     @State private var deletionIDs = Set<String>()
@@ -63,7 +66,7 @@ struct InstalledPackView: View {
                 suppressTapUntil = Date().addingTimeInterval(0.35)
                 let startingColumns = pinchStartColumns ?? columnCount
                 pinchStartColumns = startingColumns
-                let columns = min(10, max(2, Int((Double(startingColumns) / value.magnification).rounded())))
+                let columns = min(10, max(2, Int((Double(startingColumns) / max(0.05, value.magnification)).rounded())))
                 guard columns != columnCount else { return }
                 withAnimation(reduceMotion ? .easeInOut(duration: 0.15) : .spring(response: 0.32, dampingFraction: 0.86)) {
                     columnCount = columns
@@ -76,6 +79,12 @@ struct InstalledPackView: View {
             }
     }
     @Environment(\.dismiss) private var dismiss
+
+    /// Stepped, so pinching between column counts does not restart every animation.
+    private func previewPixels(for width: CGFloat) -> Int {
+        let needed = Int(width * displayScale)
+        return [128, 192].first { needed <= $0 } ?? 256
+    }
 
     private var gridContent: some View {
         GeometryReader { geometry in
@@ -118,7 +127,7 @@ struct InstalledPackView: View {
                 }
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: columnCount), spacing: 4) {
                     ForEach(stickers) { sticker in
-                            StickerLargePreview(sticker: sticker,
+                            StickerLargePreview(sticker: sticker, pixels: previewPixels(for: cellWidth),
                                 paused: activeTab != .library || scenePhase != .active || reduceMotion)
                             .accessibilityHidden(true)
                             .allowsHitTesting(false)
@@ -251,6 +260,12 @@ struct InstalledPackView: View {
         .onChange(of: activeTab) { _, tab in
             if tab != .library { resetSelection() }
         }
+        .onChange(of: stickers.map(\.id)) { _, ids in
+            // An update can remove stickers that are still selected here.
+            selectedStickers.formIntersection(ids)
+            deletionIDs.formIntersection(ids)
+            status = Self.idleStatus
+        }
         .navigationTitle(usesLandscapeTitle ? "" : pack.title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -281,7 +296,13 @@ struct InstalledPackView: View {
             }
             Button("확인", role: .cancel) {}
         } message: { Text("앱에서 복사는 가능하지만, 키보드에서 복사하려면 전체 접근이 필요해요. 설정 → StickerBridge → 키보드에서 허용하고 키보드를 한 번 열어 주세요.") }
-        .confirmationDialog("\(deletionIDs.count)개 스티커를 삭제할까요?", isPresented: $confirmStickerDelete, titleVisibility: .visible) {
+        // Alerts, not popover dialogs: dismissing a popover inside this split view leaves
+        // the next pack without its navigation title.
+        .alert(LibrarySyncService.shared.enabled && LibraryChangeJournal.cloudKitConfigured ? "모든 기기에서 이 팩을 삭제할까요?" : "이 팩을 삭제할까요?", isPresented: $confirmDelete) {
+            Button("팩 삭제", role: .destructive) { Task { await delete(); dismiss() } }
+            Button("취소", role: .cancel) {}
+        } message: { Text(pack.title) }
+        .alert("\(deletionIDs.count)개 스티커를 삭제할까요?", isPresented: $confirmStickerDelete) {
             Button("스티커 삭제", role: .destructive) {
                 let ids = Set(pack.stickers.filter { deletionIDs.contains(pack.id + "." + $0.id) }.map(\.id))
                 Task {
@@ -295,7 +316,7 @@ struct InstalledPackView: View {
                     } catch { status = error.localizedDescription }
                 }
             }
-            .foregroundStyle(.red)
+            Button("취소", role: .cancel) {}
         }
         .sheet(item: $sharedPNG) { PNGShareSheet(data: $0.data, type: $0.type).presentationDetents([.medium, .large]) }
         .task(id: pack.id + "." + pack.revision) {
@@ -330,7 +351,7 @@ struct InstalledPackView: View {
                 }
                 let stickerSizes = Dictionary(uniqueKeysWithValues: pack.stickers.map { record in
                     let paths = Set([record.pngPath, record.thumbnailPath, record.animationPath, record.playbackPath].compactMap { $0 })
-                    return (record.id, paths.reduce(Int64(0)) { $0 + (sizes[$1] ?? 0) })
+                    return (pack.id + "." + record.id, paths.reduce(Int64(0)) { $0 + (sizes[$1] ?? 0) })
                 })
                 return (total, stickerSizes)
             }.value
@@ -370,19 +391,21 @@ struct InstalledPackView: View {
                     }
                 } label: { Label("옵션", systemImage: "ellipsis") }
                     .labelStyle(.iconOnly).accessibilityIdentifier("packOptions")
-                    .confirmationDialog(LibrarySyncService.shared.enabled && LibraryChangeJournal.cloudKitConfigured ? "모든 기기에서 이 팩을 삭제할까요?" : "이 팩을 삭제할까요?", isPresented: $confirmDelete, titleVisibility: .visible) {
-                        Button("팩 삭제", role: .destructive) { Task { await delete(); dismiss() } }
-                    }
     }
 
     private func copy(_ sticker: Sticker, asPNG: Bool = false) {
         #if !targetEnvironment(macCatalyst)
-        permissionWarning = KeyboardAccessReceipt.lastAllowed == nil
+        // Remind once per launch. People who only copy inside the app would
+        // otherwise have to dismiss this after every sticker.
+        if !Self.remindedPermission, KeyboardAccessReceipt.lastAllowed == nil {
+            Self.remindedPermission = true
+            permissionWarning = true
+        }
         #endif
         let result = StickerCopyService().copy(sticker, isAllowed: true, asPNG: asPNG)
         if result == .copied {
             copyGenerations[sticker.id, default: 0] += 1
-            status = "두 손가락으로 확대하거나 축소할 수 있어요."
+            status = Self.idleStatus
         } else { status = result.message }
         UIAccessibility.post(notification: .announcement, argument: result.message)
     }

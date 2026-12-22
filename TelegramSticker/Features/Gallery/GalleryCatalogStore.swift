@@ -46,9 +46,12 @@ final class GalleryCatalogStore {
         do {
             let catalog = try await client.gallery()
             try Task.checkCancellation()
-            try FileManager.default.createDirectory(at: Self.file.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try JSONEncoder().encode(catalog).write(to: Self.file, options: .atomic)
             apply(catalog); notice = nil
+            // A full disk must not hide a list that was just downloaded.
+            do {
+                try FileManager.default.createDirectory(at: Self.file.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try JSONEncoder().encode(catalog).write(to: Self.file, options: .atomic)
+            } catch { DownloadDiagnostics.shared.record("GALLERY_CATALOG_SAVE " + DownloadDiagnostics.errorDetails(error)) }
         } catch is CancellationError { lastAttempt = .distantPast }
         catch {
             notice = "추천 목록을 갱신하지 못했어요. 저장된 목록을 표시해요."

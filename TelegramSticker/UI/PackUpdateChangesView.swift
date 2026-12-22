@@ -26,8 +26,10 @@ struct PackUpdateChangesView: View {
             }
             if !difference.changed.isEmpty {
                 Text("변경 \(difference.changed.count)개").font(.headline)
+                let installed = Dictionary(uniqueKeysWithValues: entry.installed.stickers.map { ($0.id, $0) })
+                LazyVStack(alignment: .leading, spacing: 16) {
                 ForEach(difference.changed) { remote in
-                    if let old = entry.installed.stickers.first(where: { $0.id == remote.id }) {
+                    if let old = installed[remote.id] {
                         HStack(alignment: .top, spacing: 12) {
                             VStack { Text("이전").font(.caption); localPreview(old) }
                             Image(systemName: "arrow.right").padding(.top, 40).accessibilityHidden(true)
@@ -43,6 +45,7 @@ struct PackUpdateChangesView: View {
                         }
                         .frame(maxWidth: 300)
                     }
+                }
                 }
             }
             remoteGroup("미설치 항목 복구", stickers: difference.recovery)

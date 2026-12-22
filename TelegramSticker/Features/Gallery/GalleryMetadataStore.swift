@@ -53,10 +53,9 @@ actor GalleryMetadataStore {
         let saved = Saved(pack: pack, date: Date())
         values[name] = saved
         if values.count > 200 { values = [name: saved] }
-        let data = try JSONEncoder().encode(saved)
-        if data.count <= 2 * 1024 * 1024 {
-            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-            try data.write(to: file(name), options: .atomic)
+        if let data = try? JSONEncoder().encode(saved), data.count <= 2 * 1024 * 1024 {
+            try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            try? data.write(to: file(name), options: .atomic)
         }
         return pack
     }

@@ -7,6 +7,8 @@ final class OptimizationSession: Identifiable {
     let request: OptimizationRequest
     var running = false
     var finished = false
+    /// Stopped by an error or the user. Reopening the screen must not restart it by itself.
+    private(set) var retryable = false
     var message: String?
     var progress = 0.0
     var restoreImport: ImportModel?
@@ -23,13 +25,13 @@ final class OptimizationSession: Identifiable {
         }
     }
     func cancel() { operation?.cancel() }
-    func start() {
-        guard !started, !running else { return }
+    func start(retrying: Bool = false) {
+        guard !running, !started || (retrying && retryable) else { return }
         guard ImportActivity.shared.count == 0 else {
             message = "다른 작업이 끝나면 다시 시도해 주세요."
             return
         }
-        started = true
+        started = true; finished = false; retryable = false
         running = true; progress = 0; message = nil
         let generation = UUID(); progressGeneration = generation
         ImportActivity.shared.count += 1
@@ -62,7 +64,7 @@ final class OptimizationSession: Identifiable {
                     message = "\(result.optimizedPacks)개 팩 반영 · \(ByteCountFormatter.string(fromByteCount: result.saved, countStyle: .file)) 절약" + (result.failures.isEmpty ? "" : "\n" + result.failures.joined(separator: "\n"))
                     if success { BackgroundWork.shared.report(id: id, completed: 1, total: 1, subtitle: "용량 최적화 적용 완료 · 100%", finalized: true) }
                 } catch {
-                    finished = true
+                    finished = true; retryable = true
                     message = error is CancellationError ? "중단했어요. 완료된 팩은 유지하고, 처리 중인 팩의 기존 파일은 보존해요." : error.localizedDescription
                 }
             }

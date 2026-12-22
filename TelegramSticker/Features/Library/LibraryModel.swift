@@ -8,6 +8,8 @@ final class LibraryModel {
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
     @ObservationIgnored private var refreshRequested = false
     private static var cachedContents: LibraryContents?
+    /// Maintenance belongs to the process, not to each visit of the library tab.
+    private static var maintainedRoots = Set<URL>()
     var packs: [PackManifestV1] = []
     var damagedPacks: [PackReference] = []
     var message: String?
@@ -72,13 +74,18 @@ final class LibraryModel {
 
     func start() async {
         await refresh()
-        if let writer {
-            do { try await writer.recover() } catch { message = error.localizedDescription }
-        }
-        await refresh()
         await PackUpdateService.shared.restore(packs: packs)
-        if let writer {
-            do { try await writer.preparePlaybackFiles(); await refresh() } catch { message = error.localizedDescription }
+        guard let writer, let root = reader?.root, Self.maintainedRoots.insert(root).inserted else { return }
+        do {
+            try await writer.recover()
+            try await writer.preparePlaybackFiles()
+            await refresh()
+        } catch is CancellationError {
+            Self.maintainedRoots.remove(root)
+        } catch {
+            Self.maintainedRoots.remove(root)
+            message = error.localizedDescription
+            await reloadPreservingMessage()
         }
     }
 

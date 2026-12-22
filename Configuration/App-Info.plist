@@ -21,6 +21,10 @@
 			</array>
 		</dict>
 	</array>
+	<key>LSSupportsOpeningDocumentsInPlace</key>
+	<true/>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>공유 메뉴에서 선택한 스티커 이미지를 사진 앱에 저장할 때 사용해요.</string>
 	<key>StickerBridgeCloudKitEnabled</key>
 	<string>$(STICKERBRIDGE_CLOUDKIT_ENABLED)</string>
 	<key>UIBackgroundModes</key>

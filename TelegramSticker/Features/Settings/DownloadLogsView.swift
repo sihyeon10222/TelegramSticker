@@ -7,7 +7,16 @@ struct DownloadLogsView: View {
     @State private var selecting = false
     private var store: DownloadDiagnostics { .shared }
     private var operations: [DownloadLogOperation] { Array(store.operations.reversed()) }
+    /// One pass per update. Counting inside each row scanned the whole log once per operation.
+    private var counts: [UUID: (lines: Int, issues: Int)] {
+        store.entries.reduce(into: [:]) { counts, entry in
+            guard let id = entry.operationID else { return }
+            counts[id, default: (0, 0)].lines += 1
+            if entry.isIssue { counts[id, default: (0, 0)].issues += 1 }
+        }
+    }
     var body: some View {
+        let counts = counts
         List {
             Section {
                 if operations.isEmpty { Text("아직 기록된 작업이 없어요.").foregroundStyle(.secondary) }
@@ -19,11 +28,11 @@ struct DownloadLogsView: View {
                             HStack {
                                 Image(systemName: selection.contains(operation.id) ? "checkmark.circle.fill" : "circle")
 
-                                row(operation)
+                                row(operation, counts[operation.id] ?? (0, 0))
                             }
                         }.buttonStyle(.plain)
                     } else {
-                        NavigationLink { DownloadOperationLogsView(id: operation.id) } label: { row(operation) }
+                        NavigationLink { DownloadOperationLogsView(id: operation.id) } label: { row(operation, counts[operation.id] ?? (0, 0)) }
                     }
                 }
             } footer: {
@@ -59,17 +68,15 @@ struct DownloadLogsView: View {
             if tab != .settings { selecting = false; selection.removeAll() }
         }
     }
-    private func row(_ operation: DownloadLogOperation) -> some View {
-        let logs = store.entries.filter { $0.operationID == operation.id }
-        let issues = logs.filter(\.isIssue).count
-        return VStack(alignment: .leading, spacing: 5) {
+    private func row(_ operation: DownloadLogOperation, _ count: (lines: Int, issues: Int)) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
             Text(operation.title).font(.headline).lineLimit(2)
             HStack {
-                Text(operation.outcome).foregroundStyle(issues > 0 ? Color.orange : Color.secondary)
+                Text(operation.outcome).foregroundStyle(count.issues > 0 ? Color.orange : Color.secondary)
                 Spacer()
                 Text(operation.started.formatted(date: .abbreviated, time: .shortened)).foregroundStyle(.secondary)
             }.font(.caption)
-            Text("상세 \(logs.count)줄 · 오류·재시도 \(issues)건").font(.caption).foregroundStyle(.secondary)
+            Text("상세 \(count.lines)줄 · 오류·재시도 \(count.issues)건").font(.caption).foregroundStyle(.secondary)
             if let summary = operation.summary { Text(summary).font(.subheadline).foregroundStyle(.secondary).lineLimit(2) }
         }
     }
@@ -82,12 +89,10 @@ private struct DownloadOperationLogsView: View {
     @State private var copied = false
     private var store: DownloadDiagnostics { .shared }
     private var operation: DownloadLogOperation? { store.operations.first { $0.id == id } }
-    private var entries: [DownloadLogEntry] { store.entries.filter { $0.operationID == id } }
-    private var packs: [String] { Set(entries.compactMap(\.pack)).sorted() }
-    private var filtered: [DownloadLogEntry] {
-        entries.filter { (!issuesOnly || $0.isIssue) && (pack.isEmpty || $0.pack == pack) }
-    }
     var body: some View {
+        let entries = store.entries.filter { $0.operationID == id }
+        let packs = Set(entries.compactMap(\.pack)).sorted()
+        let filtered = entries.filter { (!issuesOnly || $0.isIssue) && (pack.isEmpty || $0.pack == pack) }
         List {
             Section("작업 결과") {
                 if let operation {

@@ -128,6 +128,10 @@ struct LandscapePackTitle: UIViewRepresentable {
     final class TitleView: UIView {
         let label = UILabel()
         private var displayLink: CADisplayLink?
+        /// The toolbar moves without laying this view out, so the title follows it. Searching
+        /// the whole window is only needed until both edges are known.
+        private weak var leadingAction: UIView?
+        private weak var trailingMarker: PackTitleBoundary.Marker?
 
         override init(frame: CGRect) {
             super.init(frame: frame)
@@ -151,6 +155,7 @@ struct LandscapePackTitle: UIViewRepresentable {
             stop()
             if window != nil {
                 let link = CADisplayLink(target: WeakTarget(self), selector: #selector(WeakTarget.tick))
+                link.preferredFrameRateRange = CAFrameRateRange(minimum: 15, maximum: 60, preferred: 30)
                 link.add(to: .main, forMode: .common)
                 displayLink = link
                 alignTitle()
@@ -191,6 +196,12 @@ struct LandscapePackTitle: UIViewRepresentable {
         fileprivate func alignTitle() {
             guard let window else { return }
             let host = convert(bounds, to: window)
+            if let leadingAction, let trailingMarker,
+               isUsable(leadingAction, in: window, near: host), isUsable(trailingMarker, in: window, near: host) {
+                place(between: leadingAction, and: trailingMarker)
+                return
+            }
+            leadingAction = nil; trailingMarker = nil
             let markers = descendants(of: window, matching: PackTitleBoundary.Marker.self).filter {
                 let frame = $0.convert($0.bounds, to: window)
                 return frame.width > 0 && abs(frame.midY - host.midY) < 44
@@ -212,6 +223,22 @@ struct LandscapePackTitle: UIViewRepresentable {
                 showInHost()
                 return
             }
+            leadingAction = leading; trailingMarker = trailing
+            place(between: leading, and: trailing)
+        }
+
+        private func isUsable(_ view: UIView, in window: UIWindow, near host: CGRect) -> Bool {
+            guard view.window === window else { return false }
+            var ancestor: UIView? = view
+            while let current = ancestor {
+                guard !current.isHidden, current.alpha > 0.01 else { return false }
+                ancestor = current.superview
+            }
+            let frame = view.convert(view.bounds, to: window)
+            return frame.width > 0 && abs(frame.midY - host.midY) < 44
+        }
+
+        private func place(between leading: UIView, and trailing: UIView) {
             // SwiftUI toolbar content need not descend from UINavigationBar.
             // Use the actual actions' common ancestor rather than requiring one.
             var ancestor: UIView? = leading.superview

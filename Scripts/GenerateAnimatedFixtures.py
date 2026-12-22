@@ -55,7 +55,7 @@ assert raw.count(b"\xb0\x82\x03\x00") == 1
 oversized.write_bytes(raw.replace(b"\xb0\x82\x03\x00", b"\xb0\x82\x02\x00", 1))
 
 import shutil
-app_samples = folder.parents[1] / "TelegramSticker" / "AnimationSamples"
+app_samples = folder.parents[1] / "TelegramSticker" / "Resources" / "AnimationSamples"
 app_samples.mkdir(parents=True, exist_ok=True)
 for ext in ["tgs", "webm"]:
     shutil.copyfile(folder / ("moving-circle." + ext), app_samples / ("moving-circle." + ext))

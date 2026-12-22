@@ -16,8 +16,10 @@ final class GalleryPreviewState {
     var generation = 0
     var maintaining = false
     // SwiftUI may discard a LazyVGrid card; its loaded state must outlive that view.
-    private var items: [String: GalleryPreviewItem] = [:]
-    private var order: [String] = []
+    // Views observe their own item, never the containers: otherwise one new card
+    // would re-evaluate every visible card.
+    @ObservationIgnored private var items: [String: GalleryPreviewItem] = [:]
+    @ObservationIgnored private var order: [String] = []
     var metadata: [String: RemotePack] = [:]
     private struct RestoreJob { let id: UUID; let task: Task<Void, Never> }
     @ObservationIgnored private var restores: [String: RestoreJob] = [:]
@@ -63,6 +65,14 @@ final class GalleryPreviewState {
         restores.removeAll()
         for item in items.values { item.cancel() }
     }
+    /// Pull to refresh: failures wait a minute on their own, but not against the user.
+    func retryFailed() {
+        for item in items.values { item.allowRetry() }
+        generation += 1
+    }
+    func setMetadata(_ pack: RemotePack, for name: String) {
+        if metadata[name] != pack { metadata[name] = pack }
+    }
     func clearItems() {
         cancelLoading()
         restoredNames.removeAll()
@@ -85,8 +95,13 @@ final class GalleryPreviewItem {
         self.files = files
     }
     func cancel() { token = UUID(); task?.cancel(); task = nil }
+    func allowRetry() { retryAfter = .distantPast }
     func clear() { cancel(); files = nil; poster = nil; retryAfter = .distantPast }
     func load(pack: String, sticker: RemoteSticker, client: WorkerClient, animate: Bool) {
+        // The cache is trimmed by size and may also be purged by the system.
+        if task == nil, let animation = files?.animation, !FileManager.default.fileExists(atPath: animation.path) {
+            files = GalleryPreviewFiles(poster: files?.poster, animation: nil)
+        }
         let ready = files?.poster != nil && (!animate || sticker.format == "static" || files?.animation != nil)
         guard !ready, task == nil, Date() >= retryAfter else { return }
         let token = token
@@ -163,6 +178,10 @@ actor GalleryPreviewStore {
             GalleryPreviewState.shared.maintaining = true
             GalleryPreviewState.shared.clearItems()
         }
+        await finishJobs()
+    }
+    /// Cancel and join every preview job, so none writes after this returns.
+    private func finishJobs() async {
         let pending = Array(jobs.values)
         for job in pending { job.task.cancel() }
         for job in pending { _ = try? await job.task.value }
@@ -181,7 +200,14 @@ actor GalleryPreviewStore {
         }
     }
     func cancelForForegroundWork() async {
-        await beginMaintenance()
+        // Only stop the work. Cached posters and titles stay on screen; clearing
+        // them is reserved for deleting the cache itself.
+        maintenance += 1
+        await MainActor.run {
+            GalleryPreviewState.shared.maintaining = true
+            GalleryPreviewState.shared.cancelLoading()
+        }
+        await finishJobs()
         await endMaintenance()
     }
     private func cancel(key: String, id: UUID) {

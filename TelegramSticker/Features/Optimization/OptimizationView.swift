@@ -23,8 +23,8 @@ struct OptimizationView: View {
                     }
                     if let message = model.message { Text(message).accessibilityIdentifier("optimizationResult") }
                     if !model.running {
-                        if !model.finished {
-                            Button("다시 시도") { model.start() }.appGlassButton(prominent: true)
+                        if !model.finished || model.retryable {
+                            Button("다시 시도") { model.start(retrying: true) }.appGlassButton(prominent: true)
                                 .disabled(ImportActivity.shared.count > 0)
                         }
                         if !model.sourceLinks.isEmpty {

@@ -4,6 +4,19 @@
 
 # 파일 구조와 작업 가이드
 
+2026-12-22 실사용 점검 수정(1.0.9/11): iPhone 18 Pro Max Simulator에서 앱·키보드를 직접 사용해 재현한 버그와 코드 점검에서 확인한 버그를 수정했다. 파일 추가·이동·타깃 변경은 없다.
+
+- 키보드: `KeyboardViewController.swift`는 창이 없는 첫 높이 요청에서 키보드 뷰 크기 대신 화면 크기를 사용한다(가로에서 240→200pt로 바뀌던 회귀). 재생 정지는 `PlaybackSuspension`(hidden·memoryWarning·copying) 이유별로 관리하며, `KeyboardCopying.cancelPendingCopy()`가 취소된 복사의 정지를 해제한다. 관리 메뉴는 `manageMenu()` 하나로 만든다. 동작 줄이기에서는 페이지를 애니메이션 없이 확정한다. 삭제된 팩의 스크롤 위치는 `KeyboardState`가 정리한다.
+- GIF: `Shared/Imaging/GIFPlaybackView.swift`의 소스 캐시는 32개에서 전체를 비우는 대신 96개까지 오래된 것부터 제거한다. 디코딩 프레임 캐시는 4MB다. 사라진 파일은 3회 실패 후 재생을 멈춘다.
+- 가져오기: 배치·단일 설치 모두 `ImportJobs/<고정 키>/<팩 이름>/<서명>`을 사용한다. 폴더 키가 링크 목록에 의존하지 않으므로 일부 팩이 끝난 뒤에도 준비된 파일을 이어받는다. `BatchImportDraft.stopped`가 참인 작업(취소·실패로 종료)은 링크만 복원하고 Mac에서 자동 재개하지 않는다. 다시 받아도 같은 오류(`ImportFailure.retriesAutomatically == false`)는 자동 재다운로드하지 않는다. 키보드 재생 GIF는 항목별 변환 직후 `ImportCoordinator.preparePlayback`이 만들고 `LibraryWriter`는 없을 때만 만든다.
+- 변환: `TGSConverter`는 Lottie 렌더링만 메인에서 실행하고 JSON 해석은 `TGSDocument`, GIF 인코딩은 `TGSEncoder` actor가 담당한다.
+- 네트워크: 세션 유효 시간은 서버 `Date` 헤더 기준이며 요청 간격은 단조 시계를 쓴다. 공통 대기는 요청 제한 응답에만 적용한다.
+- 저장소: 팩 상한은 `LibraryReader.maximumPacks`(1,000)로 읽기·쓰기가 공유한다. `LibraryReader.pack(id:)`는 해당 manifest만 읽는다. 로그 파일은 `DownloadLogFile` actor만 읽고 쓴다.
+- 화면: 분할 화면 안의 삭제 확인은 `PackDeletionAlerts` 등 화면 단위 alert로 표시한다. 목록·상세 안의 popover 확인창은 닫은 뒤 다음 팩의 제목을 없앤다. 편집 모드에서는 행 전체가 선택을 전환한다. 원격 미리보기 썸네일은 `RemoteStickerPreview.swift`의 `PreviewTurns`가 위쪽 셀부터 차례로 받게 한다(SwiftUI는 지연 그리드의 작업을 마지막 셀부터 시작한다). 온보딩의 시작 버튼 영역은 불투명 배경으로 본문과 겹치지 않는다.
+- Mac: 플러그인 프로토콜에 `resetPreferences()`와 `updateSnapshot(_:complete:)`를 사용한다. 읽지 못한 팩이 있으면 팝업의 순서·최근 기록을 정리하지 않는다.
+- 프로젝트: 개발 지역을 ko로 바꿔 시스템 문구를 한국어로 표시한다. 사진 추가 권한 문구·`LSSupportsOpeningDocumentsInPlace`·App Group UserDefaults 사유(1C8F.1)를 추가했다.
+- 서버: 선언 길이보다 짧게 끝난 파일은 오류로 처리해 캐시하지 않고, 세션 검증에 1분의 시계 여유를 둔다. 배포는 별도로 필요하다.
+
 P2 최종 설치 완료: iPad 잠금 해제 후 1.0.8/10 덮어쓰기 설치·실행에 성공했다. iPhone·iPad·Mac 모두 설치·실행을 완료했으며 아래 iPad 설치 대기 기록은 해소됐다. 기존 사용자 데이터 경로는 유지했다. 테스트·성능 재측정은 실행하지 않았다.
 
 2026-10-27 P2 최종 빌드 갱신: 최초 수정본 1.0.7/8 이후 사용자가 변경한 공통 버전 1.0.8/10 및 Xcode 설정·컨트롤러 변경을 유지한 채 iOS/Catalyst arm64 Release 재빌드에 성공했다. 앱·키보드·Mac 번들 버전 일치와 deep/strict 서명을 확인하고 iPhone 15 Pro에 기존 데이터 유지 덮어쓰기 설치·실행했다. 이전 Mac 설치 폴더가 삭제된 상태여서 `/Applications/TelegramSticker.app`에 설치·실행했다. iPad는 잠금 상태로 개발자 디스크 이미지 마운트가 차단되어 설치 대기 중이다. 테스트·성능 재측정은 실행하지 않았다.
@@ -241,7 +254,7 @@ App Group: group.com.sihyeon.TelegramSticker
     └── staging/<revision>/
 
 앱 전용
-├── Application Support/ImportJobs/
+├── Application Support/ImportJobs/       # <고정 키>/<팩 이름>/<서명>, batch-draft.json
 ├── Application Support/ImportFailures/
 ├── Application Support/Gallery/catalog-v1.json
 ├── Application Support/download-log.json

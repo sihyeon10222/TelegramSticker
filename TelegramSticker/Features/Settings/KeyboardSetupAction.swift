@@ -37,11 +37,8 @@ struct KeyboardSetupAction: View {
         }
         .onChange(of: scenePhase) { _, phase in if phase == .active { access.refresh() } }
         .task {
-            guard kind == .fullAccess else { return }
-            while !Task.isCancelled {
-                access.refresh()
-                do { try await Task.sleep(for: .seconds(1)) } catch { return }
-            }
+            // Later changes arrive from the keyboard as a notification.
+            if kind == .fullAccess { access.refresh() }
         }
     }
 }

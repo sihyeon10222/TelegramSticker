@@ -32,7 +32,8 @@ struct StickerLargePreview: UIViewRepresentable {
             view.accessibilityLabel = sticker.name
             // Configure playback immediately. Poster loading and GIF preparation are
             // independent, so neither scrolling nor a later SwiftUI update starts it.
-            view.configure(url: sticker.animationURL,
+            // Decoding a 512px original costs over ten times the small playback copy.
+            view.configure(url: pixels <= 128 ? sticker.playbackURL ?? sticker.animationURL : sticker.animationURL,
                 poster: coordinator.images.cachedThumbnail(for: sticker, pixels: pixels),
                 pixels: pixels, repeatForever: true)
             coordinator.task = Task { @MainActor [weak view] in
