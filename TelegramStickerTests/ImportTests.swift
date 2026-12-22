@@ -500,7 +500,12 @@ struct ImportTests {
         #expect(model.items[0].phase == .installed)
         #expect(status == 200 ? model.items[1].phase == .ready : model.items[1].phase.isUnavailable)
         // Only packs of the run that did not finish are offered again on the next launch.
-        #expect(try await ImportDraftStore(root: jobs).load(for: #require(model.client).configuration.origin) == nil)
+        let drafts = ImportDraftStore(root: jobs), origin = try await #require(model.client).configuration.origin
+        #expect(try await drafts.load(for: origin) == nil)
+        // If another screen takes over now, what the run left out is kept, and so is what is still in the field.
+        model.entry = "t.me/addstickers/typed_pack"
+        await model.keepLinks()
+        #expect(try await drafts.load(for: origin)?.installLinks == ((status == 200 ? [other.name] : []) + ["typed_pack"]).map(StickerLink.address))
         await ImportFailureStore.shared.remove(name: partial.name)
     }
 

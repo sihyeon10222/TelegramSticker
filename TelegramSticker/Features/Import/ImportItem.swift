@@ -73,6 +73,11 @@ nonisolated struct ImportItem: Identifiable, Sendable {
         if pack != nil { phase = .ready }
     }
 
+    /// False when trying again cannot succeed. The add screen does not offer such a link again.
+    var isWorthOffering: Bool {
+        !phase.isUnavailable && (phase == .stopped || failures.isEmpty || failures.contains(where: \.isRecoverable))
+    }
+
     var link: String { StickerLink.address(name) }
     var libraryID: String { StickerLink.libraryID(name) }
     var fraction: Double { phase.isComplete ? 1 : progress?.fraction ?? 0 }

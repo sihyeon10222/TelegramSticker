@@ -14,6 +14,8 @@ final class ImportModel: Identifiable, LibrarySession {
     private(set) var notice: ImportNotice?
     private(set) var isStopping = false
     var client: WorkerClient?
+    /// What the link field holds and nobody has added yet.
+    var entry = ""
 
     @ObservationIgnored private let writer: LibraryWriter?
     @ObservationIgnored private let root: URL
@@ -60,14 +62,30 @@ final class ImportModel: Identifiable, LibrarySession {
         let names = await Self.unfinished(draft.installLinks)
         guard !names.isEmpty, items.isEmpty else { return }
         add(names: names)
-        notice = ImportNotice(text: "지난번에 끝나지 않은 팩을 불러왔어요.")
+        notice = ImportNotice(text: "지난번에 다 받지 못한 팩을 불러왔어요.")
+    }
+
+    /// Stores the links that were not started, for the next time the add screen opens. A run stores its own,
+    /// but the list can hold others beside it, and the field another one.
+    func keepLinks() async {
+        guard mode == .install, !isSinglePack else { return }
+        let typed = Self.items(Self.packNames(in: Self.links(in: entry)))
+        let waiting = (pending.filter { !running.contains($0.name) } + typed).filter(\.isWorthOffering).map(\.link)
+        // Not every link has been looked up. One of a pack that is installed would come back once that pack is deleted.
+        let links = await Self.unfinished(waiting).map(StickerLink.address)
+        try? await drafts.keep(links, origin: (client ?? .standard()).configuration.origin)
+    }
+
+    /// People type and copy links without the scheme, and the field's own example has none.
+    private static func links(in text: String) -> [String] { PackLinkList.split(text).map { $0.contains("://") ? $0 : "https://" + $0 } }
+    private static func packNames(in links: [String]) -> [String] { links.compactMap { try? StickerLink.parse($0) } }
+    private static func items(_ names: [String]) -> [ImportItem] {
+        names.map { $0.lowercased() }.filter(StickerLink.validName).map { ImportItem(name: $0) }
     }
 
     /// Accepts one link, several links or a whole message with links in it.
     @discardableResult func add(text: String) -> Bool {
-        // People type and copy links without the scheme, and the field's own example has none.
-        let words = PackLinkList.split(text).map { $0.contains("://") ? $0 : "https://" + $0 }
-        let names = words.compactMap { try? StickerLink.parse($0) }
+        let words = Self.links(in: text), names = Self.packNames(in: words)
         guard !names.isEmpty else {
             notice = ImportNotice(text: "텔레그램 스티커 팩 링크가 아니에요. t.me/addstickers/ 로 시작하는 링크를 붙여넣으세요.", isError: true)
             return false
@@ -81,7 +99,7 @@ final class ImportModel: Identifiable, LibrarySession {
     func add(names: [String], lookingUp: Bool = true) {
         guard !busy else { return }
         notice = nil
-        add(names.map { $0.lowercased() }.filter(StickerLink.validName).map { ImportItem(name: $0) }, lookingUp: lookingUp)
+        add(Self.items(names), lookingUp: lookingUp)
     }
 
     func add(_ added: [ImportItem], lookingUp: Bool = false) {
@@ -307,11 +325,8 @@ final class ImportModel: Identifiable, LibrarySession {
         let packs = items.filter { running.contains($0.name) }
         let unfinished = packs.filter { !$0.phase.isComplete }
         let succeeded = unfinished.isEmpty
-        // Links that cannot succeed later are not offered again; the pack page still offers a retry.
-        let worthRetrying = unfinished.filter { item in
-            !item.phase.isUnavailable && (item.phase == .stopped || item.failures.isEmpty || item.failures.contains(where: \.isRecoverable))
-        }
-        try? await drafts.finish(remaining: worthRetrying.map(\.link), mode: mode, origin: origin)
+        // The pack page still offers a retry for the others.
+        try? await drafts.finish(remaining: unfinished.filter(\.isWorthOffering).map(\.link), mode: mode, origin: origin)
         stage = .finished
         if cancelled {
             let reason = BackgroundWork.shared.wasEndedBySystem(backgroundID) ? "앱 밖에서 작업이 중단됐어요." : "중단했어요."

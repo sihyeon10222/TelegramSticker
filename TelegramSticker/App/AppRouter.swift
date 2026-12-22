@@ -23,7 +23,7 @@ enum AppSheet: Identifiable {
 @MainActor @Observable
 final class AppRouter {
     var tab = AppTab.library
-    var sheet: AppSheet?
+    var sheet: AppSheet? { didSet { keepLinks(of: oldValue) } }
     var choosesLinkFile = false
     /// Shown as an alert.
     var problem: String?
@@ -33,6 +33,7 @@ final class AppRouter {
     var selectionBars = Set<UUID>()
     /// Changes when the user taps the library tab again to return to the pack list.
     private(set) var libraryHomeRequests = 0
+    @ObservationIgnored private(set) var keeping: Task<Void, Never>?
 
     func openPack(_ id: String) {
         tab = .library
@@ -47,6 +48,13 @@ final class AppRouter {
 
     // MARK: Importing
 
+    /// A tapped notification can put another screen in the place of the add screen. The user did not
+    /// close that one, so its links are kept for the next time.
+    private func keepLinks(of old: AppSheet?) {
+        guard case .importing(let form)? = old, let sheet, sheet.id != form.id else { return }
+        keeping = Task { await form.keepLinks() }
+    }
+
     /// The link screen, filled with `names` or with links that did not finish last time.
     func addPacks(_ names: [String] = []) {
         // Its links are stored nowhere until they are downloaded, so a new form would lose them.
@@ -56,6 +64,7 @@ final class AppRouter {
         let model = ImportModel()
         sheet = .importing(model)
         Task {
+            await keeping?.value
             await model.prepare(restoringDraft: names.isEmpty)
             if !names.isEmpty { model.add(names: names) }
         }

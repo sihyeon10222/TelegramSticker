@@ -24,6 +24,29 @@ struct AppRouterTests {
         #expect(router.sheet?.id == form.id && form.items.count == 2)
     }
 
+    /// A tapped notification opens its screen over a form that nobody has started or closed.
+    @Test func aFormThatMakesWayKeepsItsLinks() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        func kept() async throws -> [String]? {
+            try await ImportDraftStore(root: root).load(for: WorkerClient.standard().configuration.origin)?.installLinks
+        }
+        let router = AppRouter(), form = ImportModel(root: root)
+        form.add(names: ["first_pack"])
+        form.entry = "t.me/addstickers/Typed_Pack"
+        router.sheet = .importing(form)
+        router.sheet = .updates(PackUpdatesRequest())
+        await router.keeping?.value
+        #expect(try await kept() == ["first_pack", "typed_pack"].map(StickerLink.address))
+        // Closing the form is a decision about its links.
+        let closed = ImportModel(root: root)
+        closed.add(names: ["closed_pack"])
+        router.sheet = .importing(closed)
+        router.sheet = nil
+        await router.keeping?.value
+        #expect(try await kept()?.count == 2)
+    }
+
     /// An alert rather than the form's own message, which is out of sight while one of its packs is open.
     @Test func anUnreadableLinkFileIsReportedAndKeepsTheOpenForm() async throws {
         let router = AppRouter()

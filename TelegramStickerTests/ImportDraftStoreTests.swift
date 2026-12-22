@@ -41,6 +41,27 @@ struct ImportDraftStoreTests {
         }
     }
 
+    @Test func linksThatWereNotStartedAreKeptButNeverStartedByTheApp() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = ImportDraftStore(root: root)
+        try await store.keep([], origin: origin)
+        #expect(!FileManager.default.fileExists(atPath: ImportDraftStore.file(in: root).path))
+        try await store.keep(["a", "b"], origin: origin)
+        try await store.keep(["b", "c"], origin: origin)
+        let kept = try #require(await store.load(for: origin))
+        #expect(kept.stopped == true && kept.installLinks == ["a", "b", "c"])
+        // A download or an update that is running goes on with its own links after a crash.
+        for (mode, link) in [(ImportMode.install, "d"), (.update, "e")] {
+            try await store.begin(["x"], mode: mode, origin: origin)
+            try await store.keep([link], origin: origin)
+            let running = try #require(await store.load(for: origin))
+            #expect(running.links == ["x"] && running.stopped != true && running.installLinks.last == link)
+            try await store.finish(remaining: [], mode: mode, origin: origin)
+            #expect(try await store.load(for: origin)?.installLinks.last == link)
+        }
+        #expect(try await store.load(for: origin)?.installLinks == ["a", "b", "c", "d", "e"])
+    }
+
     @Test func removedLinksAreNotOfferedAgain() async throws {
         defer { try? FileManager.default.removeItem(at: root) }
         let store = ImportDraftStore(root: root)

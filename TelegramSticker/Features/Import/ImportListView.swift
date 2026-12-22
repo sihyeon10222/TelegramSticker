@@ -3,8 +3,7 @@ import UniformTypeIdentifiers
 
 /// Any number of packs: links are added at the top, every pack shows its own state below.
 struct ImportListView: View {
-    let model: ImportModel
-    @State private var link = ""
+    @Bindable var model: ImportModel
     @State private var choosesFile = false
     /// The pack whose contents are on screen.
     @State private var opened: String?
@@ -86,7 +85,7 @@ struct ImportListView: View {
     private var entry: some View {
         Section {
             HStack(spacing: 12) {
-                TextField("t.me/addstickers/…", text: $link)
+                TextField("t.me/addstickers/…", text: $model.entry)
                     .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
                     .submitLabel(.done).focused($editing)
                     .onSubmit(add)
@@ -100,8 +99,8 @@ struct ImportListView: View {
                         Task { @MainActor in model.add(text: texts.joined(separator: "\n")) }
                     }
                     .labelStyle(.titleOnly).buttonBorderShape(.capsule).controlSize(.small).fixedSize()
-                    .opacity(link.isEmpty ? 1 : 0).allowsHitTesting(link.isEmpty).accessibilityHidden(!link.isEmpty)
-                    if !link.isEmpty {
+                    .opacity(model.entry.isEmpty ? 1 : 0).allowsHitTesting(model.entry.isEmpty).accessibilityHidden(!model.entry.isEmpty)
+                    if !model.entry.isEmpty {
                         Button("추가", action: add).appButton().controlSize(.small).fixedSize().accessibilityIdentifier("addPackLink")
                             .transition(.identity)
                     }
@@ -115,8 +114,8 @@ struct ImportListView: View {
     }
 
     private func add() {
-        guard !link.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        if model.add(text: link) { link = ""; editing = false }
+        guard !model.entry.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        if model.add(text: model.entry) { model.entry = ""; editing = false }
     }
 }
 

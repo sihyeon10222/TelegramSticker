@@ -44,6 +44,17 @@ actor ImportDraftStore {
         try save(BatchImportDraft(origin: origin, links: current + earlier.filter { !current.contains($0) }, stopped: true))
     }
 
+    /// Links of an add screen that made way for another one before they were started. They are offered again
+    /// like those of a stopped installation, and leave a running one alone.
+    func keep(_ links: [String], origin: URL) throws {
+        // A damaged file only costs what it remembered. It must not cost these links too.
+        var draft = (try? load(for: origin)) ?? BatchImportDraft(origin: origin, links: [], stopped: true)
+        let new = links.filter { !draft.installLinks.contains($0) }
+        guard !new.isEmpty else { return }
+        if draft.mode == .install, draft.stopped == true { draft.links += new } else { draft.earlierLinks = (draft.earlierLinks ?? []) + new }
+        try save(draft)
+    }
+
     /// The user removed these links from the list of unfinished installations.
     func discard(_ links: Set<String>, origin: URL) throws {
         guard var draft = try load(for: origin) else { return }
