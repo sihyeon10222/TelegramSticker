@@ -66,10 +66,14 @@ final class LibraryModel {
         isLoading = false
         message = snapshot.warnings.first
         guard !unchanged else { return }
-        packs = snapshot.packs
-        PackUpdateService.shared.reconcile(packs: packs)
         let available = Set(snapshot.packs.map(\.id))
-        damagedPacks = snapshot.references.filter { !available.contains($0.id) }
+        let publish = {
+            self.packs = snapshot.packs
+            self.damagedPacks = snapshot.references.filter { !available.contains($0.id) }
+        }
+        // Later installs and deletions move rows and stickers; the first list just appears.
+        if packs.isEmpty { publish() } else { AppMotion.perform(publish) }
+        PackUpdateService.shared.reconcile(packs: packs)
     }
 
     func start() async {

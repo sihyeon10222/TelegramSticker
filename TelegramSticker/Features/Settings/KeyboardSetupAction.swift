@@ -16,6 +16,7 @@ struct KeyboardSetupAction: View {
                 Spacer(minLength: 8)
                 if kind == .fullAccess {
                     Image(systemName: access.status == .allowed ? "checkmark.circle.fill" : access.status == .denied ? "xmark.circle.fill" : "questionmark.circle")
+                        .contentTransition(.symbolEffect(.replace)).appMotion(access.status == .allowed)
                         .foregroundStyle(access.status == .allowed ? Color.green : access.status == .denied ? Color.red : Color.secondary)
                         .accessibilityLabel(access.status == .allowed ? "마지막 확인: 허용" : access.status == .denied ? "마지막 확인: 미허용" : "허용 상태 미확인")
                 }

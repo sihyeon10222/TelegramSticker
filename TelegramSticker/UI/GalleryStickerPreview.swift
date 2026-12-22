@@ -25,6 +25,7 @@ struct GalleryStickerPreview: View {
                     Image(systemName: sticker.format == "static" ? "photo" : "play.square").foregroundStyle(.secondary)
                 }
             }
+            .appMotion(item.files?.poster != nil || item.files?.animation != nil)
             .padding(4).frame(height: 64).frame(maxWidth: .infinity)
             .background(Color(uiColor: .tertiarySystemFill).opacity(0.35), in: RoundedRectangle(cornerRadius: 10))
             .overlay(alignment: .bottomTrailing) {

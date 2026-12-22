@@ -4,6 +4,13 @@
 
 # 파일 구조와 작업 가이드
 
+2026-12-22 상호작용 모션과 상단 공간(1.0.11/13):
+
+- 키보드 모션: `StickerKeyboard/Views/KeyboardMotion.swift`가 공통 스프링·교차 페이드를, `Views/PackTabSelectionView.swift`가 탭 사이를 이동하는 선택 표시를 담당한다. 탭을 누르면 `KeyboardPaging.slideToList`가 스와이프와 같은 두 번째 그리드·`settlePage`로 페이지를 넘긴다. 도착 페이지는 멈추기 전에도 터치를 받는다. 선택 표시는 드래그 중 손가락을 따르고, 그 외에는 레이아웃에서 배치한다. 최근 목록은 `GridChanges`로 항목을 제자리에서 옮기고, 안전하게 비교할 수 없으면 다시 읽는다. 라이브러리 변경·내역 비우기·순서 초기화는 교차 페이드한다. 첫 표시 준비 중에는 모션을 쓰지 않는다.
+- 앱 모션: `TelegramSticker/UI/AppMotion.swift`의 `appMotion(_:)`은 지정한 값이 바뀔 때만 움직인다. 진행률처럼 자주 바뀌는 값은 해당 텍스트·막대에만 적용한다. 목록 추가·삭제는 `LibraryModel.apply`가 게시할 때 움직인다.
+- 동작 줄이기에서는 이동·확대를 쓰지 않는다. 키보드는 교차 페이드하고 앱은 즉시 바꾼다.
+- 상단 공간: iPhone 세로에서는 iOS가 확장 위에 17pt를 비우고 그 안에 그리는 내용을 잘라낸다(시뮬레이터 확인). 키보드 자체 상단 여백 4pt를 없애고 팩 아이콘을 22pt에서 26pt로 키웠다. 키보드 스티커의 GIF 글자 표시를 제거했다.
+
 2026-12-22 기본 키보드와 높이 일치(1.0.10/12): `StickerKeyboard/Views/SystemKeyboardHeight.swift`를 추가해 요청 높이를 iOS 27.3의 한국어·영어 키보드 실측값에 맞춘다. 요청값은 시스템 키보드 전체 높이에서 UIKit이 확장에 직접 더하는 띠(Face ID iPhone 세로 92/가로 20pt, 홈 버튼 iPhone 17/0pt, iPad 75pt)를 뺀 값이다. 화면 폭·비율에 따라 다르며, 앞선 240/200pt와 iPad 398/352/458pt를 대체한다. 입력칸이 자동 수정과 맞춤법 검사를 모두 끄면 시스템 키보드의 추천 줄이 사라지므로 `textDocumentProxy`를 보고 그만큼 낮춘다. 루트 높이 제약(999)과 갱신 시점은 바꾸지 않는다. 손쉬운 사용 글자 크기의 최소 380pt는 유지한다. 새 파일은 키보드 타깃과 테스트용으로 앱 타깃에 포함되고, `TelegramStickerTests/SystemKeyboardHeightTests.swift`가 실측표와 비교한다. 설정에서 추천 줄을 끈 상태는 확장이 알 수 없고, 이모지 키보드는 원래 더 높아 맞추지 않는다. 새 iOS나 기기에서는 다시 측정한다.
 
 2026-12-22 실사용 점검 수정(1.0.9/11): iPhone 18 Pro Max Simulator에서 앱·키보드를 직접 사용해 재현한 버그와 코드 점검에서 확인한 버그를 수정했다. 파일 추가·이동·타깃 변경은 없다.
@@ -219,6 +226,7 @@ TelegramSticker/                         # 저장소 루트
 | 키보드 페이징·드래그·복사 | `StickerKeyboard/Interaction/KeyboardPaging.swift`, `StickerKeyboard/Interaction/KeyboardPackReordering.swift`, `StickerKeyboard/Interaction/KeyboardCopying.swift` |
 | 키보드 그리드·셀·팩 탭 | `StickerKeyboard/Views/StickerGridLayout.swift`, `StickerKeyboard/Views/StickerCell.swift`, `StickerKeyboard/Views/KeyboardLibrary.swift` |
 | 키보드 높이 | `StickerKeyboard/Views/SystemKeyboardHeight.swift` |
+| 모션 | `StickerKeyboard/Views/KeyboardMotion.swift`, `StickerKeyboard/Views/PackTabSelectionView.swift`, `TelegramSticker/UI/AppMotion.swift` |
 | 키보드 선택·순서·최근 사용 | `StickerKeyboard/State/KeyboardSelectionStore.swift`, `StickerKeyboard/State/KeyboardPackOrderStore.swift`, `StickerKeyboard/State/RecentStickerStore.swift` |
 | 제품 모델·이미지 | `Shared/Models/Sticker.swift`, `Shared/Imaging/StickerImages.swift`, `Shared/Imaging/GIFPlaybackView.swift` |
 | 서버 진입·라우팅 | `backend/worker/src/index.ts`, `backend/worker/src/app.ts` |

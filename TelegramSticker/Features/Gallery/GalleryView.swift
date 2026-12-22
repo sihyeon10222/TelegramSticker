@@ -33,7 +33,6 @@ private struct GalleryInstallation: Identifiable {
 struct GalleryView: View {
     @Bindable private var catalog = GalleryCatalogStore.shared
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var galleryVisible = false
     @State private var selected = Set<String>()
     @State private var selectionFrames: [String: CGRect] = [:]
@@ -82,7 +81,8 @@ struct GalleryView: View {
                             ended: { suppressTapUntil = Date().addingTimeInterval(0.35) })
                     }
                     .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { _ in selectionGeneration += 1 }
-                }.padding([.top, .horizontal], 16).padding(.bottom, 12)
+                }.appMotion(catalog.packs.map(\.id) + [catalog.notice ?? ""])
+                    .padding([.top, .horizontal], 16).padding(.bottom, 12)
                     .frame(maxWidth: 1040, alignment: .leading).frame(maxWidth: .infinity)
             }
             .refreshable {
@@ -106,16 +106,18 @@ struct GalleryView: View {
                             selected.removeAll()
                         } label: {
                             Label("선택한 \(selected.count)개 팩 설치", systemImage: "arrow.down.circle")
-
+                                .contentTransition(.numericText(value: Double(selected.count)))
+                                .appMotion(selected.count)
                                 .frame(maxWidth: .infinity)
                         }
                         .appGlassButton(prominent: true).controlSize(.large)
                         .disabled(selected.isEmpty || ImportActivity.shared.count > 0 || LibraryWriter.shared == nil)
                         .padding(.horizontal, 16).padding(.vertical, 8)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
                     }
                     CurrentWorkBanner()
                 }
-                .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: selected.isEmpty)
+                .appMotion(selected.isEmpty)
             }
             .sheet(item: $installation, onDismiss: { Task { await refreshInstalled() } }) { request in
                 if let writer = LibraryWriter.shared { ImportView(writer: writer, initialLinks: request.links) }
@@ -186,7 +188,7 @@ private struct GalleryPackCard: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                     Image(systemName: installed ? "checkmark.seal.fill" : selected ? "checkmark.circle.fill" : "circle")
                         .foregroundStyle(installed ? Color.green : selected ? Color.accentColor : Color.secondary)
-
+                        .contentTransition(.symbolEffect(.replace))
                 }
                 if installed {
                     Text("설치됨").font(.caption).foregroundStyle(.secondary)
@@ -202,6 +204,7 @@ private struct GalleryPackCard: View {
                         in: RoundedRectangle(cornerRadius: 18))
             .overlay { RoundedRectangle(cornerRadius: 18).strokeBorder(selected ? Color.accentColor : Color.clear, lineWidth: 1.5) }
             .contentShape(RoundedRectangle(cornerRadius: 18))
+            .appMotion([selected, installed, pack != nil])
         }
         .buttonStyle(.plain).disabled(installed)
         .accessibilityElement(children: .ignore)

@@ -15,9 +15,9 @@ struct RemoteStickerPreview: View {
     var body: some View {
         VStack(spacing: 4) {
             Group {
-                if let image { Image(uiImage: image).resizable().scaledToFit() }
+                if let image { Image(uiImage: image).resizable().scaledToFit().transition(.opacity) }
                 else { Image(systemName: sticker.format == "static" ? "photo" : "play.square").foregroundStyle(.secondary) }
-            }.padding(6).frame(height: 64).frame(maxWidth: .infinity)
+            }.appMotion(image != nil).padding(6).frame(height: 64).frame(maxWidth: .infinity)
                 .background(Color(uiColor: .tertiarySystemFill).opacity(0.35), in: RoundedRectangle(cornerRadius: 10))
                 .overlay(alignment: .bottomTrailing) {
                     if sticker.format != "static" {

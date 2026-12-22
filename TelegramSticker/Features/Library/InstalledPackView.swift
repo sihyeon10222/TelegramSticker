@@ -93,15 +93,19 @@ struct InstalledPackView: View {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(alignment: .firstTextBaseline) {
                     Text("\(pack.stickers.count)개").font(.subheadline.weight(.semibold))
+                        .contentTransition(.numericText(value: Double(pack.stickers.count)))
                     if let storageBytes {
                         Text(ByteCountFormatter.string(fromByteCount: storageBytes, countStyle: .file))
                             .font(.caption).foregroundStyle(.secondary)
+                            .contentTransition(.numericText())
                             .accessibilityLabel("팩 저장 용량 \(ByteCountFormatter.string(fromByteCount: storageBytes, countStyle: .file))")
                     }
                     Spacer()
                     Text(status).font(.caption).foregroundStyle(.secondary)
+                        .contentTransition(.opacity)
                         .accessibilityIdentifier("installedCopyStatus")
                 }
+                .appMotion([status, storageBytes.map(String.init) ?? ""])
                 if let entry = PackUpdateService.shared.entries[pack.id], entry.difference.hasChanges {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("업데이트할 내용이 있어요").font(.headline)
@@ -138,8 +142,10 @@ struct InstalledPackView: View {
                             .overlay(alignment: .topTrailing) {
                                 if selecting {
                                     Image(systemName: selectedStickers.contains(sticker.id) ? "checkmark.circle.fill" : "circle")
-
+                                        .contentTransition(.symbolEffect(.replace))
+                                        .appMotion(selectedStickers.contains(sticker.id))
                                         .foregroundStyle(Color.accentColor).padding(3).background(.background, in: Circle())
+                                        .transition(.scale(scale: 0.5).combined(with: .opacity))
                                 }
                             }
                             .overlay(alignment: .bottomTrailing) {

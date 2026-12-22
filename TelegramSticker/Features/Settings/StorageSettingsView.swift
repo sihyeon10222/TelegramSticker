@@ -17,6 +17,7 @@ struct StorageSettingsView: View {
             Text("설치 데이터")
             Spacer(minLength: 0)
             Text(ByteCountFormatter.string(fromByteCount: installed, countStyle: .file)).foregroundStyle(.secondary)
+                .contentTransition(.numericText(value: Double(installed))).appMotion(installed)
             Button("데이터 삭제", systemImage: "trash", role: .destructive) { confirmDataDelete = true }
             .foregroundStyle(.red)
                 .labelStyle(.iconOnly).appGlassButton().disabled(deletionDisabled || installed == 0)
@@ -31,6 +32,7 @@ struct StorageSettingsView: View {
             Text("삭제 가능한 캐시")
             Spacer(minLength: 0)
             Text(ByteCountFormatter.string(fromByteCount: disposable, countStyle: .file)).foregroundStyle(.secondary)
+                .contentTransition(.numericText(value: Double(disposable))).appMotion(disposable)
             Button("캐시 삭제", systemImage: "eraser", role: .destructive, action: clearCache)
                 .foregroundStyle(.red)
                 .labelStyle(.iconOnly).appGlassButton().disabled(deletionDisabled)

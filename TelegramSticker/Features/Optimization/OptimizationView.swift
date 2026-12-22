@@ -17,9 +17,10 @@ struct OptimizationView: View {
                             Text("용량 최적화 중").font(.subheadline.bold())
                             Spacer()
                             Text("\(Int(model.progress * 100))%").monospacedDigit()
+                                .contentTransition(.numericText(value: model.progress)).appMotion(model.progress)
                             Button("중단") { model.cancel() }.appGlassButton()
                         }
-                        ProgressView(value: model.progress)
+                        ProgressView(value: model.progress).appMotion(model.progress)
                     }
                     if let message = model.message { Text(message).accessibilityIdentifier("optimizationResult") }
                     if !model.running {
@@ -34,7 +35,8 @@ struct OptimizationView: View {
                     }
                     Text("원본 복원은 저장된 Telegram 링크에서 다시 받아 교체하며, 준비가 끝날 때까지 현재 팩을 유지해요.")
                         .font(.footnote).foregroundStyle(.secondary)
-                }.padding().frame(maxWidth: 760).frame(maxWidth: .infinity)
+                }.appMotion([model.message ?? "", "\(model.running)", "\(model.finished)", "\(model.retryable)"])
+                    .padding().frame(maxWidth: 760).frame(maxWidth: .infinity)
             }
             .accessibilityIdentifier("optimizationList")
             .navigationTitle("용량 최적화").navigationBarTitleDisplayMode(.inline)

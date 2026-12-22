@@ -60,6 +60,7 @@ struct AppModalCloseToolbar: ToolbarContent {
 private struct AppQuietGlassButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.controlSize) private var controlSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let prominent: Bool
     let tint: Color?
 
@@ -83,6 +84,10 @@ private struct AppQuietGlassButtonStyle: ButtonStyle {
             .modifier(AppQuietButtonSurface(color: prominent ? (isEnabled ? color : Color.secondary.opacity(0.12)) : nil))
             .contentShape(Capsule())
             .opacity(configuration.isPressed && isEnabled ? 0.75 : 1)
+            .scaleEffect(configuration.isPressed && isEnabled && !reduceMotion ? 0.96 : 1)
+            .animation(.snappy(duration: configuration.isPressed ? 0.15 : 0.35, extraBounce: configuration.isPressed ? 0 : 0.15),
+                       value: configuration.isPressed)
+            .appMotion(isEnabled)
     }
 }
 
@@ -118,6 +123,7 @@ struct AppQuietToggleStyle: ToggleStyle {
                         Circle().fill(.white).frame(width: 27, height: 27).padding(2)
                     }
                     .accessibilityHidden(true)
+                    .animation(.snappy(duration: 0.25), value: configuration.isOn)
             }
             .contentShape(Rectangle())
         }

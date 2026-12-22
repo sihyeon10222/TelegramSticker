@@ -5,6 +5,11 @@ import UniformTypeIdentifiers
 /// Lives above the tab bar, alongside the library's selection actions.
 struct CurrentWorkBanner: View {
     var body: some View {
+        VStack(spacing: 0) { banner }
+            .appMotion(BackgroundWork.shared.title != nil)
+    }
+
+    @ViewBuilder private var banner: some View {
         if let title = BackgroundWork.shared.title {
             HStack(spacing: 12) {
                 Button {
@@ -17,6 +22,7 @@ struct CurrentWorkBanner: View {
                             Spacer()
                         }
                         ProgressView(value: BackgroundWork.shared.fraction)
+                            .appMotion(BackgroundWork.shared.fraction)
                             .tint(ImportActivity.shared.current?.busy == true ? ImportActivity.shared.current?.progressColor ?? .blue : .blue)
                         Text(BackgroundWork.shared.subtitle)
                             .font(.caption2.monospacedDigit())
@@ -35,6 +41,7 @@ struct CurrentWorkBanner: View {
             .padding(12)
             .appGlassPanel(cornerRadius: 20)
             .padding(.horizontal, 12).padding(.bottom, 6)
+            .transition(.move(edge: .bottom).combined(with: .opacity))
         }
     }
 }

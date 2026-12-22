@@ -27,7 +27,8 @@ struct DownloadLogsView: View {
                         } label: {
                             HStack {
                                 Image(systemName: selection.contains(operation.id) ? "checkmark.circle.fill" : "circle")
-
+                                    .contentTransition(.symbolEffect(.replace))
+                                    .appMotion(selection.contains(operation.id))
                                 row(operation, counts[operation.id] ?? (0, 0))
                             }
                         }.buttonStyle(.plain)
@@ -42,12 +43,12 @@ struct DownloadLogsView: View {
         .navigationTitle("다운로드 로그")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                SelectionToggleButton(active: selecting, title: "선택") { selecting.toggle(); selection.removeAll() }
+                SelectionToggleButton(active: selecting, title: "선택") { SelectionControls.update { selecting.toggle(); selection.removeAll() } }
                     .disabled(operations.isEmpty)
             }
             .sharedBackgroundVisibility(.visible)
             ToolbarItem(placement: .topBarTrailing) {
-                Button("비우기", role: .destructive) { store.clear(); selection.removeAll(); selecting = false }
+                Button("비우기", role: .destructive) { SelectionControls.update { store.clear(); selection.removeAll(); selecting = false } }
                 .foregroundStyle(.red)
                     .disabled(operations.isEmpty)
             }
@@ -62,6 +63,7 @@ struct DownloadLogsView: View {
                         selection.removeAll()
                     }.disabled(selection.isEmpty)
                 }.font(.subheadline).padding(12).background(.bar)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
         .onChange(of: activeTab) { _, tab in

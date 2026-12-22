@@ -43,7 +43,8 @@ struct PackUpdatesView: View {
                             Button("다시 확인") { Task { await service.check(packs: failedPacks) } }.disabled(busy)
                         }
                     }
-                }.padding().frame(maxWidth: 640).frame(maxWidth: .infinity)
+                }.appMotion(updates.map(\.id) + failedPacks.map(\.id) + [error ?? "", "\(service.isChecking)", "\(loaded)"])
+                    .padding().frame(maxWidth: 640).frame(maxWidth: .infinity)
             }
             .background(Color(uiColor: .systemGroupedBackground))
             .navigationTitle("스티커 팩 업데이트")

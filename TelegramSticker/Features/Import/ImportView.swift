@@ -49,6 +49,12 @@ struct ImportView: View {
         )
     }
 
+    /// What adds, removes or resizes parts of this screen. Progress and typing are not part of it.
+    private struct MotionState: Equatable {
+        let busy: Bool, installed: Bool, installing: Bool, pack: String?, message: String?, failures: Int
+        let links: [UUID], statuses: [UUID]
+    }
+
     private func moveLink(to target: UUID) {
         guard !model.busy, let dragged = draggingLink, dragged != target else { return }
         var rows = model.inputLinks
@@ -84,8 +90,10 @@ struct ImportView: View {
     @ViewBuilder
     private func progressDisplay(_ progress: ImportProgress) -> some View {
         ProgressView(value: progress.fraction)
+            .appMotion(progress.fraction)
             .tint(progress.failed > 0 ? .red : (progress.applied ? .green : .blue))
         Text(progress.displayText).font(.caption2.monospacedDigit())
+            .contentTransition(.numericText()).appMotion(progress.displayText)
             .foregroundStyle(progress.failed > 0 ? Color.red : Color.secondary)
     }
 
@@ -108,6 +116,7 @@ struct ImportView: View {
                 VStack(alignment: .leading, spacing: 5) {
                     Text(item.title == item.link ? "팩 이름 조회 중" : item.title).font(.subheadline.bold()).lineLimit(2)
                     Text(item.status).font(.caption).foregroundStyle(item.status.contains("실패") ? .red : .secondary)
+                        .contentTransition(.opacity).appMotion(item.status)
                     if let progress = model.itemProgress(id: item.id) {
                         progressDisplay(progress)
                     }
@@ -132,7 +141,9 @@ struct ImportView: View {
                         VStack(alignment: .leading, spacing: 8) {
                             Text(model.downloadSummary).font(.subheadline.monospacedDigit())
                                 .foregroundStyle(model.failedCount > 0 ? Color.red : Color.secondary)
+                                .contentTransition(.numericText()).appMotion(model.downloadSummary)
                             ProgressView(value: BackgroundWork.shared.fraction).tint(model.progressColor)
+                                .appMotion(BackgroundWork.shared.fraction)
                         }
                     }
                     if let name = model.singleUpdateName {
@@ -226,7 +237,7 @@ struct ImportView: View {
                         Button { model.download() } label: {
                             let title = model.busy ? "진행 중" : model.restoringOriginal ? (model.installed ? "원본 복원 완료" : "원본 복원") : updating ? (model.installed ? "업데이트 완료" : "업데이트") : model.result.map { $0.failed > 0 ? "실패한 \($0.failed)개 다시 시도" : "설치 완료" }
                                 ?? (model.progress == nil ? "스티커 설치" : "다시 시도")
-                            Text(title).frame(maxWidth: .infinity)
+                            Text(title).contentTransition(.opacity).frame(maxWidth: .infinity)
                         }
                             .appGlassButton(prominent: true).controlSize(.large)
                             .disabled(model.busy || model.installed || ImportActivity.shared.count > 0 || (!updating && pack.installableStickers.isEmpty))
@@ -265,6 +276,9 @@ struct ImportView: View {
                         Button("취소") { model.cancel() }
                     }
                 }.padding().frame(maxWidth: 640).frame(maxWidth: .infinity)
+                    .appMotion(MotionState(busy: model.busy, installed: model.installed, installing: model.installing,
+                        pack: model.pack?.name, message: model.message, failures: model.failures.count,
+                        links: model.inputLinks.map(\.id), statuses: model.batchStatuses.map(\.id)))
             }
             .modifier(KeyboardPermissionReminder(working: model.installing))
             .scrollDismissesKeyboard(.interactively)
