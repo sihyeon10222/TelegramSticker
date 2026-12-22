@@ -26,6 +26,22 @@ struct PagingPhaseTests {
         #expect(!commits(previous, at: -120))
     }
 
+    /// An iPad's keyboard is up to 1368 points wide. A finger moves the same way on it.
+    @Test(arguments: [432, 744, 1024, 1368] as [CGFloat])
+    func aWideKeyboardTurnsWithTheSameMovement(width: CGFloat) {
+        func commits(_ distance: CGFloat, _ speed: CGFloat) -> Bool {
+            PagingPhase.dragging(next).released(at: distance, speed: speed, width: width)?.destination != nil
+        }
+        #expect(commits(-75, -912), "A short flick")
+        #expect(commits(-180, -294), "A slow drag")
+        #expect(!commits(-60, -200))
+    }
+
+    @Test func aNarrowKeyboardNeedsLess() {
+        #expect(PagingPhase.dragging(next).released(at: -95, speed: 0, width: 320)?.destination != nil)
+        #expect(PagingPhase.dragging(next).released(at: -95, speed: 0, width: 432)?.destination == nil)
+    }
+
     @Test func endOfTheStripAndCancelledGesturesReturn() {
         let end = PageTurn(target: nil, direction: .previous)
         #expect(PagingPhase.dragging(end).released(at: 400, speed: 900, width: 400) == .settling(end, commits: false))

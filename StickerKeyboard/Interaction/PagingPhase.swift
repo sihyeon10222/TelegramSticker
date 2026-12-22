@@ -35,6 +35,7 @@ nonisolated enum PagingPhase: Equatable {
         // Project the release momentum, so a flick completes and a deliberate
         // reversal can cancel even after dragging beyond the distance threshold.
         let projected = distance + speed * 0.18
-        return .settling(turn, commits: projected * turn.direction.rawValue > width * 0.28)
+        // A finger moves no farther on a wide keyboard than on a narrow one.
+        return .settling(turn, commits: projected * turn.direction.rawValue > min(width * 0.28, 120))
     }
 }
