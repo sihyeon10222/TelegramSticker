@@ -1,6 +1,8 @@
 import type { Runtime, Env, Context, RequestDiagnostics } from './platform/types.ts';
 import { APIError, json } from './platform/response.ts';
 import { boundedString } from './platform/validation.ts';
+import { clientKey } from './platform/client-key.ts';
+import { enforceLimit } from './platform/rate-limit.ts';
 import { authorized, validSession } from './features/sessions/session.ts';
 import { sessionRoute } from './features/sessions/routes.ts';
 import { gallery } from './features/gallery/routes.ts';
@@ -29,23 +31,14 @@ export function createHandler(runtime: Runtime) {
       const url = new URL(request.url);
       if (url.pathname === '/v1/gallery') {
         if (url.search || url.hash) throw new APIError(400, 'invalid_request');
-        const key = request.headers.get('cf-connecting-ip') ?? 'local';
-        if (!(await env.PACK_LIMIT.limit({ key })).success) throw new APIError(429, 'rate_limited', true, 60);
+        await enforceLimit(env.PACK_LIMIT, clientKey(request));
         diagnostics.stage = 'gallery';
         return await gallery(env);
       }
       return await packRoute(request, env, context, runtime, controller.signal, diagnostics);
     } catch (error) {
       const safe = error instanceof APIError ? error : new APIError(502, controller.signal.aborted ? 'timeout' : 'upstream_unavailable', true);
-      const detail = error instanceof Error ? error.message : '';
-      const failureKind = error instanceof APIError ? 'handled' :
-        /illegal invocation|this.*(type|object)|receiver/i.test(detail) ? 'runtime_invocation' :
-        /redirect/i.test(detail) ? 'redirect' :
-        /certificate|ssl|tls/i.test(detail) ? 'tls' :
-        /dns|resolve/i.test(detail) ? 'dns' :
-        /network|connection|fetch failed/i.test(detail) ? 'network' :
-        /different request|I\/O/i.test(detail) ? 'request_scope' :
-        /abort|timeout/i.test(detail) ? 'timeout' : 'unclassified';
+      const failureKind = error instanceof APIError ? 'handled' : controller.signal.aborted ? 'timeout' : 'unexpected';
       // Fixed diagnostic fields only: never log request headers, URLs, body, or raw exceptions.
       if (safe.status >= 500) console.warn(JSON.stringify({ event: 'stickerbridge_error',
         stage: diagnostics.stage, code: safe.code, upstreamStatus: diagnostics.upstreamStatus, failureKind }));

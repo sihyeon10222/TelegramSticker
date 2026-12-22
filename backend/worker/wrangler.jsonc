@@ -24,6 +24,14 @@
         "limit": 240,
         "period": 60
       }
+    },
+    {
+      "name": "METADATA_LIMIT",
+      "namespace_id": "73003",
+      "simple": {
+        "limit": 60,
+        "period": 60
+      }
     }
   ],
   "kv_namespaces": [

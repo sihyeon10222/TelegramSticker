@@ -1,43 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createHandler } from '../src/index.ts';
-
-const token = '123456:SERVER_ONLY_TEST_TOKEN';
-const access = 'private-test-access-key-long-enough';
-const png = new Uint8Array([137,80,78,71,13,10,26,10,0]); // Proxy sniffs; iOS validates the full decoder payload.
-const baseSticker = { file_id: 'telegram-download-id', file_unique_id: 'stable-id',
-  width: 512, height: 512, is_animated: false, is_video: false, emoji: '🙂', file_size: png.length };
-const pack = { name: 'TestPack', title: 'Test pack', sticker_type: 'regular', stickers: [baseSticker] };
-function setup(options = {}) {
-  const calls = [], pending = [], stored = new Map();
-  const env = { BOT_TOKEN: token, ACCESS_KEY: access,
-    PACK_LIMIT: { limit: async () => ({ success: options.allowed !== false }) },
-    ASSET_LIMIT: { limit: async () => ({ success: options.allowed !== false }) } };
-  const context = { waitUntil(p) { pending.push(p); } };
-  const handler = createHandler({
-    cache: { async match(key) { return stored.get(key.url)?.clone(); }, 
-      // Like the Cache API, store only a body that arrived completely.
-      async put(key, value) { const body = await value.arrayBuffer(); stored.set(key.url, new Response(body, value)); } },
-    fetch: async (url, init) => {
-      calls.push({ url: String(url), init });
-      if (options.fetch) return options.fetch(String(url), init);
-      if (String(url).endsWith('/getStickerSet')) return Response.json({ ok: true, result: options.pack ?? pack });
-      if (String(url).endsWith('/getFile')) return Response.json({ ok: true, result: { file_path: options.path ?? 'stickers/file_0.png' } });
-      return new Response(options.bytes ?? png, { headers: options.headers ?? {} });
-    }
-  });
-  return { calls, env, pending, async get(path = '/v1/packs/TestPack', authorized = true, method = 'GET') {
-    const response = await handler(new Request(`https://service.example${path}`, {
-      method, headers: authorized ? { authorization: `Bearer ${access}`, 'cf-connecting-ip': '192.0.2.1' } : {}
-    }), env, context);
-    await Promise.all(pending);
-    return response;
-  } };
-}
-async function assetPath(app, variant = 'original') {
-  const meta = await (await app.get()).json();
-  return `/v1/packs/testpack/assets/${meta.stickers[0].id}?variant=${variant}`;
-}
+import { assetPath, baseSticker, pack, png, setup, token } from './support/app.mjs';
 
 test('metadata normalizes names and never exposes token, file IDs or Telegram URLs', async () => {
   const app = setup();
@@ -199,14 +162,24 @@ test('a truncated upstream file fails instead of being cached as complete', asyn
   const encoded = setup({ headers: { 'content-length': '4', 'content-encoding': 'identity' } });
   assert.equal((await (await encoded.get(await assetPath(encoded))).arrayBuffer()).byteLength, png.length);
 });
-test('a session issued by a slightly faster clock is accepted, a longer one is not', async () => {
-  const { issueSession, validSession } = await import('../src/features/sessions/session.ts');
-  const now = Date.now;
-  const issuedAhead = async (seconds) => {
-    Date.now = () => now() + seconds * 1000;
-    try { return await issueSession(access); } finally { Date.now = now; }
-  };
-  const check = async ({ token: value }) => validSession(new Request('https://service.example/', { headers: { authorization: `Bearer ${value}` } }), access);
-  assert.equal(await check(await issuedAhead(2)), true);
-  assert.equal(await check(await issuedAhead(300)), false);
+
+test('server errors are logged by stage and kind without request details', async t => {
+  const logged = [];
+  t.mock.method(console, 'warn', line => logged.push(JSON.parse(line)));
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const event = 'stickerbridge_error', stage = 'telegram_pack';
+  await setup({ fetch: async () => { throw new Error(`network https://api.telegram.org/bot${token}`); } }).get();
+  await setup({ fetch: async () => new Response(null, { status: 401 }) }).get();
+  const slow = setup({ fetch: (url, { signal }) => new Promise((resolve, reject) => {
+    signal.addEventListener('abort', () => reject(signal.reason));
+    t.mock.timers.tick(15_000);
+  }) });
+  const response = await slow.get();
+  assert.equal(response.status, 502);
+  assert.deepEqual(await response.json(), { error: { code: 'timeout', retryable: true } });
+  assert.deepEqual(logged, [
+    { event, stage, code: 'upstream_unavailable', failureKind: 'unexpected' },
+    { event, stage, code: 'telegram_auth_failed', upstreamStatus: 401, failureKind: 'handled' },
+    { event, stage, code: 'timeout', failureKind: 'timeout' }
+  ]);
 });

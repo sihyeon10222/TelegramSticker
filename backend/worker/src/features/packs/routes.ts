@@ -1,13 +1,14 @@
 import type { Env, Runtime, Context, RequestDiagnostics } from '../../platform/types.ts';
 import { APIError, json } from '../../platform/response.ts';
-import { idPattern } from './validation.ts';
 import { MAX_FILE_BYTES } from '../../integrations/telegram/limits.ts';
 import { downloadTelegramFile } from '../../integrations/telegram/files.ts';
 import { createWorkerCache } from '../../platform/worker-cache.ts';
 import { createTelegramClient } from '../../integrations/telegram/client.ts';
-import { createPackLoader } from './pack-loader.ts';
+import { createPackLoader, mayBeOutdated } from './pack-loader.ts';
 import { streamAsset } from './asset-stream.ts';
 import { digest } from '../../platform/digest.ts';
+import { clientKey } from '../../platform/client-key.ts';
+import { enforceLimit } from '../../platform/rate-limit.ts';
 
 export async function packRoute(request: Request, env: Env, context: Context, runtime: Runtime, signal: AbortSignal, diagnostics: RequestDiagnostics): Promise<Response> {
   const url = new URL(request.url);
@@ -20,21 +21,19 @@ export async function packRoute(request: Request, env: Env, context: Context, ru
       !['original','thumbnail'].includes(variants[0]) || [...url.searchParams.keys()].some(k => k !== 'variant')))) {
     throw new APIError(400, 'invalid_request');
   }
-  const rateKey = request.headers.get('cf-connecting-ip') ?? 'local';
+  const rateKey = clientKey(request);
   diagnostics.stage = 'rate_limit';
-  if (!(await (assetID ? env.ASSET_LIMIT : env.PACK_LIMIT).limit({ key: rateKey })).success) {
-    throw new APIError(429, 'rate_limited', true, 60);
-  }
+  await enforceLimit(assetID ? env.ASSET_LIMIT : env.PACK_LIMIT, rateKey);
   const cache = await createWorkerCache(runtime.cache, context, env.BOT_TOKEN);
   const upstream = createTelegramClient(runtime, env, signal, diagnostics);
-  const loadPack = createPackLoader(name, refresh, upstream, cache, diagnostics);
+  const limitUpstream = async () => { if (env.METADATA_LIMIT) await enforceLimit(env.METADATA_LIMIT, rateKey); };
+  const loadPack = createPackLoader(name, refresh, upstream, limitUpstream, cache, diagnostics);
   const pack = await loadPack();
   if (!assetID) return json({ name: pack.name, title: pack.title, stickerType: pack.stickerType, fetchedAt: pack.fetchedAt, refreshed: refresh,
     stickers: pack.stickers.map(({ fileID, thumbnailID, ...sticker }) => ({ ...sticker,
       hasThumbnail: !!thumbnailID || sticker.format === 'static' })) });
-  if (!idPattern.test(assetID)) throw new APIError(400, 'invalid_request');
   let sticker = pack.stickers.find(s => s.id === assetID);
-  if (!sticker) sticker = (await loadPack(true)).stickers.find(s => s.id === assetID);
+  if (!sticker && mayBeOutdated(pack)) sticker = (await loadPack(true)).stickers.find(s => s.id === assetID);
   if (!sticker) throw new APIError(404, 'asset_unavailable');
   const thumbnail = variants[0] === 'thumbnail';
   if (!thumbnail && pack.stickerType !== 'regular') {

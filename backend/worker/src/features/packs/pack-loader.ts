@@ -7,12 +7,20 @@ import { boundedString, isObject } from '../../platform/validation.ts';
 import { dimension, namePattern } from './validation.ts';
 import { digest } from '../../platform/digest.ts';
 
-export function createPackLoader(name: string, refresh: boolean, upstream: TelegramClient, cache: RequestCache, diagnostics: RequestDiagnostics) {
+const RECHECK_AFTER_SECONDS = 60;
+
+// A sticker added after the pack was cached is missing from the copy, but a made-up id is missing too.
+// Only an older copy is worth another upstream call.
+export const mayBeOutdated = (pack: StoredPack) => Date.now() / 1000 - pack.fetchedAt > RECHECK_AFTER_SECONDS;
+
+export function createPackLoader(name: string, refresh: boolean, upstream: TelegramClient, limitUpstream: () => Promise<void>,
+  cache: RequestCache, diagnostics: RequestDiagnostics) {
   return async (force = false): Promise<StoredPack> => {
     if (!refresh && !force) {
       const cached = await cache.get(`packs/${name}`);
       if (cached) return await cached.json() as StoredPack;
     }
+    await limitUpstream();
     const result = await upstream('getStickerSet', { name });
     diagnostics.stage = 'pack_validation';
     if (!boundedString(result.name, 64) || !namePattern.test(result.name) || result.name.toLowerCase() !== name ||
