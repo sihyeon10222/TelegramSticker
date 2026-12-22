@@ -303,14 +303,19 @@ struct PackListView: View {
                     .accessibilityIdentifier("shareSelectedPacks")
             }
             ToolbarSpacer(.flexible, placement: .bottomBar)
+            // Short titles: with the full ones, four buttons are too wide for smaller iPhones.
             ToolbarItem(placement: .bottomBar) {
-                Menu("관리", systemImage: "ellipsis") {
-                    Button("업데이트 확인", systemImage: "arrow.clockwise") { actions.checkUpdates(selection) }
-                        .disabled(!selectedPacks.contains { $0.telegramName != nil })
-                    Button("용량 최적화", systemImage: "slider.horizontal.3") { actions.optimize(selection) }
-                }
-                .disabled(selection.isEmpty || activity.isBusy)
-                .accessibilityIdentifier("manageSelectedPacks")
+                Button("업데이트") { actions.checkUpdates(selection) }
+                    .disabled(!selectedPacks.contains { $0.telegramName != nil } || activity.isBusy)
+                    .accessibilityLabel("업데이트 확인")
+                    .accessibilityIdentifier("updateSelectedPacks")
+            }
+            ToolbarSpacer(.flexible, placement: .bottomBar)
+            ToolbarItem(placement: .bottomBar) {
+                Button("최적화") { actions.optimize(selection) }
+                    .disabled(selection.isEmpty || activity.isBusy)
+                    .accessibilityLabel("용량 최적화")
+                    .accessibilityIdentifier("optimizeSelectedPacks")
             }
             ToolbarSpacer(.flexible, placement: .bottomBar)
             ToolbarItem(placement: .bottomBar) {

@@ -71,7 +71,7 @@ struct ImportListView: View {
         let opens = item.pack != nil
         return Button { if opens { opened = item.name } } label: {
             HStack(spacing: 12) {
-                ImportItemRow(item: item, client: model.client, showsStickers: model.items.count <= 6)
+                ImportItemRow(item: item, client: model.client, showsStickers: model.items.count <= 6 && model.mode != .restore)
                 Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
                     .opacity(opens ? 1 : 0).accessibilityHidden(true)
             }

@@ -50,7 +50,7 @@ final class TelegramStickerUITests: UITestCase {
             tap(packRow(pack))
             XCTAssertTrue(packRow(pack).wait(for: \.isSelected, toEqual: true, timeout: 5))
         }
-        XCTAssertTrue(app.buttons["manageSelectedPacks"].isEnabled)
+        XCTAssertTrue(app.buttons["optimizeSelectedPacks"].isEnabled)
         // The fixture packs have no Telegram link.
         XCTAssertFalse(app.buttons["shareSelectedPacks"].isEnabled)
         delete.tap()
