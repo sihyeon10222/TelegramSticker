@@ -1,8 +1,6 @@
 import SwiftUI
-import UIKit
 
 struct DownloadLogsView: View {
-    @Environment(\.activeAppTab) private var activeTab
     @State private var selection = Set<UUID>()
     @State private var selecting = false
     private var store: DownloadDiagnostics { .shared }
@@ -40,15 +38,15 @@ struct DownloadLogsView: View {
                 Text("최근 작업 40개를 보관해요. 작업을 열면 팩별 기록과 오류를 확인할 수 있어요. 각 작업의 상세 기록은 최근 3,000줄까지 유지해요.")
             }
         }
-        .navigationTitle("다운로드 로그")
+        .navigationTitle("다운로드 기록")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                SelectionToggleButton(active: selecting, title: "선택") { SelectionControls.update { selecting.toggle(); selection.removeAll() } }
+                SelectionToggleButton(active: selecting, title: "선택") { SelectionToggleButton.update { selecting.toggle(); selection.removeAll() } }
                     .disabled(operations.isEmpty)
             }
             .sharedBackgroundVisibility(.visible)
             ToolbarItem(placement: .topBarTrailing) {
-                Button("비우기", role: .destructive) { SelectionControls.update { store.clear(); selection.removeAll(); selecting = false } }
+                Button("비우기", role: .destructive) { SelectionToggleButton.update { store.clear(); selection.removeAll(); selecting = false } }
                 .foregroundStyle(.red)
                     .disabled(operations.isEmpty)
             }
@@ -65,9 +63,6 @@ struct DownloadLogsView: View {
                 }.font(.subheadline).padding(12).background(.bar)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
-        }
-        .onChange(of: activeTab) { _, tab in
-            if tab != .settings { selecting = false; selection.removeAll() }
         }
     }
     private func row(_ operation: DownloadLogOperation, _ count: (lines: Int, issues: Int)) -> some View {

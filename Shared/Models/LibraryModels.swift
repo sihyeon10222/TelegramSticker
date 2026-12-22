@@ -36,6 +36,9 @@ nonisolated struct PackManifestV1: Codable, Sendable, Identifiable {
     var telegramName: String? = nil
     var pendingStickerIDs: [String]? = nil
     var lastCheckedAt: Date? = nil
+
+    /// Stickers of the original pack that could not be downloaded yet.
+    var missingCount: Int { pendingStickerIDs?.count ?? 0 }
 }
 nonisolated struct StickerRecord: Codable, Sendable, Identifiable {
     let id: String

@@ -15,6 +15,12 @@ nonisolated enum StickerLink {
               validName(String(pieces[2])) else { throw StickerImportError.invalidLink }
         return String(pieces[2]).lowercased()
     }
+    static func address(_ name: String) -> String { "https://t.me/addstickers/" + name }
+    /// The installed pack that belongs to a Telegram pack name.
+    static func libraryID(_ name: String) -> String { "telegram-" + name }
+    static func packName(libraryID: String) -> String? {
+        libraryID.hasPrefix("telegram-") ? String(libraryID.dropFirst("telegram-".count)) : nil
+    }
     static func validName(_ name: String) -> Bool {
         name.range(of: "^[A-Za-z0-9_]{1,64}$", options: .regularExpression) != nil
     }

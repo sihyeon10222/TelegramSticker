@@ -1,443 +1,341 @@
 import SwiftUI
-import UIKit
-import UniformTypeIdentifiers
-import ImageIO
 
+/// One import, from choosing packs to the result. A single pack is a run with one item.
 @MainActor @Observable
-final class ImportModel: Identifiable {
+final class ImportModel: Identifiable, LibrarySession {
+    enum Stage { case editing, running, finished }
+
     let id = UUID()
-    var primaryLinkID = UUID()
-    var link = ""
-    var additionalLinks: [AdditionalPackLink] = []
-    var batchStatuses: [BatchPackStatus] = []
-    private var batchCounts: [Int: ImportProgress] = [:]
-    private var batchLookupReady = false
-    private var batchLookupFailures = 0
-    private var batchApplied = false
-    private var newlyInstalledIDs = Set<String>()
-    private var newlyDownloadedStickerIDs = Set<String>()
-    var approvedUpdates: [String: PackUpdateEntry] = [:]
-    var updateEntry: PackUpdateEntry?
-    var updateScope = PackUpdateScope.all
-    var downloadSummary = "준비 중"
-    var pack: RemotePack?
-    var message: String?
-    var progress: ImportProgress?
-    var busy = false {
-        didSet {
-            if oldValue != busy {
-                ImportActivity.shared.count = max(0, ImportActivity.shared.count + (busy ? 1 : -1))
-                if busy { ImportActivity.shared.current = self }
-            }
-        }
-    }
-    var installed = false
-    var result: ImportResult?
+    let mode: ImportMode
+    /// Shows one pack with its stickers instead of a list of links.
+    let isSinglePack: Bool
+    private(set) var items: [ImportItem] = []
+    private(set) var stage = Stage.editing
+    private(set) var notice: ImportNotice?
     var client: WorkerClient?
-    var failures: [ImportFailure] = []
-    var updating = false
-    var restoringOriginal = false
-    var singleUpdateName: String?
-    var singleUpdateTitle: String?
-    private let coordinator: ImportCoordinator
-    private var operation: Task<Void, Never>?
-    private var backgroundID: String?
-    init(writer: LibraryWriter, root: URL? = nil) { coordinator = ImportCoordinator(writer: writer, root: root) }
 
-    static func beginUpdates(_ entries: [PackUpdateEntry], writer: LibraryWriter, scope: PackUpdateScope = .all) async -> ImportModel? {
-        guard ImportActivity.shared.count == 0, !entries.isEmpty else { return nil }
-        let model = ImportModel(writer: writer)
-        model.updating = true
-        model.updateScope = scope
-        await model.configure()
-        guard model.client != nil, ImportActivity.shared.count == 0 else { return nil }
-        model.approvedUpdates = Dictionary(uniqueKeysWithValues: entries.map { ($0.remote.name, $0) })
-        model.link = "https://t.me/addstickers/" + entries[0].remote.name
-        model.additionalLinks = entries.dropFirst().map { AdditionalPackLink(value: "https://t.me/addstickers/" + $0.remote.name) }
-        if entries.count == 1 {
-            model.singleUpdateName = entries[0].remote.name
-            model.singleUpdateTitle = entries[0].remote.title
+    @ObservationIgnored private let writer: LibraryWriter?
+    @ObservationIgnored private let root: URL
+    @ObservationIgnored private let drafts: ImportDraftStore
+    @ObservationIgnored private var operation: Task<Void, Never>?
+    @ObservationIgnored private var backgroundID: String?
+    /// Versions the user reviewed before pressing update; the run installs exactly these.
+    @ObservationIgnored private var approved: [String: RemotePack] = [:]
+    private var activity: LibraryActivity { .shared }
+
+    init(mode: ImportMode = .install, singlePack: ImportItem? = nil, writer: LibraryWriter? = nil, root: URL = ImportJobCache.defaultRoot) {
+        self.mode = mode
+        isSinglePack = singlePack != nil
+        if let singlePack { items = [singlePack] }
+        self.writer = writer ?? LibraryWriter.shared
+        self.root = root
+        drafts = ImportDraftStore(root: root)
+    }
+
+    var busy: Bool { stage == .running }
+    var pending: [ImportItem] { items.filter { !$0.phase.isComplete && !$0.phase.isUnavailable } }
+    var hasFailures: Bool { failedCount > 0 }
+    var failedCount: Int { items.reduce(0) { $0 + ($1.phase.isFailure ? max(1, $1.progress?.failed ?? 0) : $1.progress?.failed ?? 0) } }
+    /// Each pack counts equally, so the bar never moves back when another pack's size becomes known.
+    var fraction: Double { items.isEmpty ? 0 : items.reduce(0) { $0 + $1.fraction } / Double(items.count) }
+    var summary: String {
+        if items.count == 1, let progress = items[0].progress { return "\(progress.installedCount)/\(progress.total)개" }
+        let done = items.filter(\.phase.isComplete).count
+        return items.count == 1 ? items[0].phase.text : "\(items.count)팩 중 \(done)팩 완료"
+    }
+
+    func show(_ notice: ImportNotice) { self.notice = notice }
+
+    // MARK: Choosing packs
+
+    /// Connects to the service. Only the plain add screen restores links that did not finish.
+    func prepare(restoringDraft: Bool = false) async {
+        guard client == nil else { return }
+        let client = WorkerClient.standard()
+        self.client = client
+        guard restoringDraft, let draft = try? await drafts.load(for: client.configuration.origin) else { return }
+        let names = await Self.unfinished(draft.installLinks)
+        guard !names.isEmpty, items.isEmpty else { return }
+        add(names: names)
+        notice = ImportNotice(text: "지난번에 끝나지 않은 팩을 불러왔어요.")
+    }
+
+    /// Accepts one link, several links or a whole message with links in it.
+    @discardableResult func add(text: String) -> Bool {
+        // People type and copy links without the scheme, and the field's own example has none.
+        let words = PackLinkList.split(text).map { $0.contains("://") ? $0 : "https://" + $0 }
+        let names = words.compactMap { try? StickerLink.parse($0) }
+        guard !names.isEmpty else {
+            notice = ImportNotice(text: "텔레그램 스티커 팩 링크가 아니에요. t.me/addstickers/ 로 시작하는 링크를 붙여넣으세요.", isError: true)
+            return false
         }
-        model.downloadBatch()
-        return model
+        let unusable = words.filter { $0.contains("://t.me/") || $0.contains("://telegram.me/") }.count - names.count
+        notice = unusable > 0 ? ImportNotice(text: "스티커 팩이 아닌 링크 \(unusable)개는 뺐어요.") : nil
+        add(names: names)
+        return true
     }
 
-    var installing: Bool { busy && backgroundID != nil }
-    var inputLinks: [AdditionalPackLink] { [AdditionalPackLink(id: primaryLinkID, value: link)] + additionalLinks }
-    var failedCount: Int { max(progress?.failed ?? 0, batchCounts.values.reduce(batchLookupFailures) { $0 + $1.failed }) }
-    var progressColor: Color { failedCount > 0 ? .red : (batchApplied || progress?.applied == true || installed ? .green : .blue) }
-
-    func setInputLinks(_ rows: [AdditionalPackLink]) {
-        guard !busy, let first = rows.first else { return }
-        primaryLinkID = first.id; link = first.value; additionalLinks = Array(rows.dropFirst())
-        pack = nil; installed = false; result = nil; updateEntry = nil
+    func add(names: [String], lookingUp: Bool = true) {
+        add(names.map { $0.lowercased() }.filter(StickerLink.validName).map { ImportItem(name: $0) }, lookingUp: lookingUp)
     }
 
-    private func incompleteLinks(_ links: [String]) async -> [String] {
-        await Task.detached {
-            guard let reader = try? LibraryReader.shared(), let snapshot = try? reader.snapshot(resolvingFiles: false) else { return links }
-            let completeNames = Set(snapshot.packs.filter {
-                ($0.pendingStickerIDs ?? []).isEmpty && $0.stickers.count >= $0.originalCount
-            }.compactMap { $0.telegramName?.lowercased() })
-            return links.filter { link in
-                guard let name = try? StickerLink.parse(link) else { return true }
-                return !completeNames.contains(name.lowercased())
-            }
-        }.value
-    }
-
-    private var completionDetail: String {
-        let detail = message ?? downloadSummary
-        return !restoringOriginal && (!(result?.downloadedStickerIDs.isEmpty ?? true) || !newlyDownloadedStickerIDs.isEmpty)
-            ? detail + " 용량 최적화로 저장 공간을 줄여보세요." : detail
-    }
-
-    func configure() async {
+    func add(_ added: [ImportItem], lookingUp: Bool = false) {
         guard !busy else { return }
-        pack = nil; progress = nil; installed = false; result = nil; client = nil
+        if stage == .finished { items.removeAll { $0.phase.isComplete }; stage = .editing }
+        let known = Set(items.map(\.name))
+        var seen = known
+        let new = added.filter { seen.insert($0.name).inserted }
+        items += new
+        // Every lookup spends the per-minute request budget that the installation needs.
+        guard lookingUp else { return }
+        for item in new.prefix(max(0, 6 - known.count)) { Task { await lookUp(item.name) } }
+    }
+
+    func remove(_ ids: Set<String>) {
+        guard !busy else { return }
+        let links = Set(items.filter { ids.contains($0.id) }.map(\.link))
+        items.removeAll { ids.contains($0.id) }
+        guard mode == .install, let origin = client?.configuration.origin else { return }
+        Task { try? await drafts.discard(links, origin: origin) }
+    }
+
+    func move(fromOffsets source: IndexSet, toOffset destination: Int) {
+        guard !busy else { return }
+        items.move(fromOffsets: source, toOffset: destination)
+    }
+
+    /// Reads a pack's contents for display. It changes nothing, so it does not wait for other work.
+    func lookUp(_ name: String) async {
+        guard !busy, let client, let item = item(name), !item.phase.isActive, item.pack == nil else { return }
+        update(name) { $0.phase = .lookingUp }
         do {
-            #if DEBUG
-            if ProcessInfo.processInfo.arguments.contains("--import-ui-fixture") {
-                client = try ImportPreviewFixture.client(); message = "로컬 테스트 데이터"; return
+            let remote = try await client.pack(name: name)
+            let installed = mode == .install ? try? await writer?.pack(id: StickerLink.libraryID(name)) : nil
+            // Failures of a pack that is complete belong to an update or restore that kept the old files.
+            let failures = (installed?.missingCount ?? 0) > 0 ? await ImportFailureStore.shared.load(name: name) : []
+            guard !busy else { return }
+            update(name) {
+                $0.pack = remote; $0.title = remote.title
+                $0.failures = failures
+                if remote.installableStickers.isEmpty { $0.phase = .unavailable("마스크·이모지 팩은 설치할 수 없어요.") }
+                else if let installed { $0.phase = installed.missingCount > 0 ? .partial(missing: installed.missingCount) : .alreadyInstalled }
+                else { $0.phase = .ready }
             }
-            #endif
-            guard let config = try ImportSettings.load() else {
-                message = "가져오기 서비스에 연결할 수 없어요. 다시 시도해 주세요."; client = nil; return
-            }
-            client = WorkerClient(configuration: config)
-            if !updating, let draft = try? await coordinator.batchDraft(for: config.origin) {
-                let pending = await incompleteLinks(draft.links)
-                if let first = pending.first {
-                    link = first
-                    additionalLinks = pending.dropFirst().map { AdditionalPackLink(value: $0) }
-                    message = "설치가 끝나지 않은 링크를 복원했어요."
-                    return
-                }
-            }
-            if !updating, let draft = try? await coordinator.draft(for: config.origin),
-               !(await incompleteLinks([draft.link])).isEmpty {
-                link = draft.link; pack = draft.pack
-                try await loadInstalledStatus(draft.pack)
-                message = result?.message ?? "이전 가져오기를 이어서 진행할 수 있어요."
-            } else { message = nil }
-        } catch { message = error.localizedDescription }
+        } catch {
+            guard !busy else { return }
+            update(name) { $0.phase = error is CancellationError ? .idle : ImportPhase(failure: error) }
+        }
     }
-    func preview() {
-        guard !busy, let client else { return }
-        guard ImportActivity.shared.count == 0 else { message = "진행 중인 작업을 마친 뒤 이 팩의 업데이트 확인을 진행해 주세요."; return }
-        busy = true; installed = false; result = nil; message = nil; progress = nil; pack = nil; updateEntry = nil
+
+    // MARK: Running
+
+    static func beginUpdates(_ entries: [PackUpdateEntry]) async -> ImportModel? {
+        guard !entries.isEmpty else { return nil }
+        let model = ImportModel(mode: .update)
+        await model.prepare()
+        model.items = entries.map { ImportItem(name: $0.remote.name, pack: $0.remote) }
+        model.approved = Dictionary(uniqueKeysWithValues: entries.map { ($0.remote.name, $0.remote) })
+        return model.start() ? model : nil
+    }
+
+    /// `stickerIDs` limits a retry to the packs that failed to get those stickers.
+    @discardableResult func start(stickerIDs: Set<String>? = nil) -> Bool {
+        guard !busy, let client, let writer else { return false }
+        let names = pending.filter { item in
+            stickerIDs.map { ids in item.failures.contains { ids.contains($0.id) } } ?? true
+        }.map(\.name)
+        guard !names.isEmpty else { return false }
+        guard let lease = activity.begin(.session(self)) else {
+            notice = ImportNotice(text: "진행 중인 작업이 끝나면 다시 시도해 주세요.", isError: true)
+            return false
+        }
+        stage = .running; notice = nil
+        for name in names { update(name) { $0.phase = .waiting; $0.progress = nil } }
         operation = Task {
-            await DownloadDiagnostics.shared.run(title: "팩 미리보기 · \(link)") {
-                defer { busy = false }
-                do {
-                    let name = try StickerLink.parse(link)
-                    let loaded: RemotePack
-                    if updating, !restoringOriginal, let existing = try await coordinator.installedPack(named: name) {
-                        let entry = try await PackUpdateService.shared.check(existing, using: client)
-                        updateEntry = entry
-                        loaded = entry.remote
-                    } else { loaded = try await client.pack(name: name, refresh: updating) }
-                    try Task.checkCancellation()
-                    try await coordinator.saveDraft(ImportDraft(origin: client.configuration.origin, link: link, pack: loaded))
-                    pack = loaded
-                    try await loadInstalledStatus(loaded)
-                    failures = await ImportFailureStore.shared.load(name: loaded.name)
-                    if let updateEntry { message = updateEntry.difference.summary }
-                    else if let result { message = result.message }
-                } catch is CancellationError { message = "취소했어요." }
-                catch { message = error.localizedDescription; DownloadDiagnostics.shared.record("FAIL " + DownloadDiagnostics.errorDetails(error)) }
+            await DownloadDiagnostics.shared.run(title: "\(Self.title(mode, pack: nil)) · \(names.count == 1 ? names[0] : "\(names.count)팩")") {
+                await run(names, client: client, writer: writer, stickerIDs: stickerIDs)
             }
+            lease.end()
+            activity.libraryChanged()
         }
-    }
-    func download(onlyIDs: Set<String>? = nil) {
-        guard !busy, let client, let pack else { return }
-        guard ImportActivity.shared.count == 0 else { message = "진행 중인 설치·용량 최적화 작업을 먼저 마쳐 주세요."; return }
-        busy = true; message = nil; downloadSummary = "준비 중"
-        operation = Task {
-            await DownloadDiagnostics.shared.run(title: (restoringOriginal ? "원본 복원" : updating ? "팩 업데이트" : "팩 다운로드") + " · " + pack.name) {
-                await GalleryPreviewStore.shared.cancelForForegroundWork()
-                backgroundID = await BackgroundWork.shared.begin(kind: restoringOriginal ? .restoreOriginal : updating ? .update : .download, title: restoringOriginal ? "스티커 원본 복원" : updating ? "스티커 팩 업데이트" : "스티커 설치") { self.cancel() }
-                var success = false
-                defer { BackgroundWork.shared.end(id: backgroundID, success: success, detail: completionDetail, cancelled: Task.isCancelled); backgroundID = nil; busy = false }
-                do {
-                    var expectedRevision: String?
-                    if updating, !restoringOriginal, let existing = try await coordinator.installedPack(named: pack.name) {
-                        let entry = PackUpdateEntry(installed: existing, remote: pack, checkedAt: updateEntry?.checkedAt ?? Date())
-                        updateEntry = entry
-                        guard entry.difference.hasChanges(in: updateScope) else { installed = true; message = "업데이트할 내용이 없어요."; success = true; return }
-                        expectedRevision = existing.revision
-                    }
-                    try await coordinator.saveBatch(BatchImportDraft(origin: client.configuration.origin,
-                        links: ["https://t.me/addstickers/" + pack.name], updating: updating, restoringOriginal: restoringOriginal, updateScope: updateScope))
-                    // Same directory layout as a batch, so either flow can resume the other's files.
-                    let directory = try await coordinator.beginBatch(links: ["https://t.me/addstickers/" + pack.name])
-                    let receipt: ImportResult
-                    do {
-                        let worker = try await coordinator.batchWorker(directory: directory, name: pack.name)
-                        receipt = try await worker.install(pack, client: client, updating: updating, onlyIDs: onlyIDs, restoringOriginal: restoringOriginal, expectedRevision: expectedRevision, updateScope: updateScope) { value in
-                            await self.updateProgress(value)
-                        }
-                        await coordinator.endBatch(directory: directory, completed: receipt.failed == 0)
-                    } catch {
-                        await coordinator.endBatch(directory: directory, completed: false)
-                        throw error
-                    }
-                    if receipt.failed == 0 { await coordinator.clearDraft() }
-                    result = receipt; installed = receipt.failed == 0; message = updating && receipt.failed == 0 ? "업데이트 완료" : receipt.message; success = receipt.failed == 0
-                    if let current = try? await coordinator.installedPack(named: pack.name) {
-                        await PackUpdateService.shared.didInstall(remote: pack, installed: current)
-                    }
-                    if success { try await coordinator.saveBatch(BatchImportDraft(origin: client.configuration.origin, links: [])) }
-                    ImportActivity.shared.libraryChangeID += 1
-                    if !restoringOriginal {
-                        ImportActivity.shared.suggestOptimization(packIDs: ["telegram-" + pack.name], stickerIDs: receipt.downloadedStickerIDs)
-                    }
-                } catch is CancellationError { message = "중단했어요. 다시 시도하면 준비된 파일을 재사용해요." }
-                catch { message = error.localizedDescription; DownloadDiagnostics.shared.record("FAIL " + DownloadDiagnostics.errorDetails(error)) }
-                if !success { await coordinator.markBatchStopped(for: client.configuration.origin) }
-                failures = await ImportFailureStore.shared.load(name: pack.name)
-                if !success, let message { DownloadDiagnostics.shared.record("\(pack.name) · 설치 종료 · \(message)") }
-            }
-        }
-    }
-    func downloadBatch() {
-        guard !busy, let client else { return }
-        guard ImportActivity.shared.count == 0 else { message = "진행 중인 설치·용량 최적화 작업을 먼저 마쳐 주세요."; return }
-        let inputs = ([(id: primaryLinkID, value: link)] + additionalLinks.map { (id: $0.id, value: $0.value) })
-            .flatMap { field in
-                PackLinkList.split(field.value).enumerated().map { offset, value in
-                    (id: offset == 0 ? field.id : UUID(), value: value)
-                }
-            }
-        let links = inputs.map { $0.value }
-        guard !links.isEmpty else { message = "팩 링크를 입력해 주세요."; return }
-        batchStatuses = inputs.map { BatchPackStatus(id: $0.id, link: $0.value, title: $0.value) }
-        batchCounts = [:]
-        batchLookupReady = false
-        batchLookupFailures = 0; batchApplied = false; newlyInstalledIDs.removeAll(); newlyDownloadedStickerIDs.removeAll()
-        downloadSummary = "팩 목록 조회 중"
-        let batchUpdating = updating
-        busy = true; message = nil; pack = nil; progress = nil; result = nil
-        operation = Task {
-            await DownloadDiagnostics.shared.run(title: restoringOriginal ? "원본 일괄 복원" : updating ? "팩 일괄 업데이트" : "팩 일괄 다운로드") {
-                await GalleryPreviewStore.shared.cancelForForegroundWork()
-                backgroundID = await BackgroundWork.shared.begin(kind: restoringOriginal ? .restoreOriginal : updating ? .update : .download, title: restoringOriginal ? "스티커 원본 복원" : (updating ? "스티커 팩 일괄 업데이트" : "스티커 팩 일괄 설치")) { self.cancel() }
-                var success = false
-                defer { BackgroundWork.shared.end(id: backgroundID, success: success, detail: completionDetail, cancelled: Task.isCancelled); backgroundID = nil; busy = false }
-                do {
-                    try await coordinator.saveBatch(BatchImportDraft(origin: client.configuration.origin, links: links, updating: batchUpdating, restoringOriginal: restoringOriginal, updateScope: updateScope))
-                    let directory = try await coordinator.beginBatch(links: links)
-                    do {
-                        var seen = Set<String>()
-                        var pending: [(index: Int, name: String)] = []
-                        for index in links.indices {
-                            do {
-                                let name = try StickerLink.parse(links[index])
-                                if seen.insert(name).inserted { pending.append((index, name)) }
-                                else {
-                                    batchStatuses[index].status = "중복 링크 · 건너뜀"
-                                }
-                            } catch {
-                                batchStatuses[index].status = "실패 · " + error.localizedDescription
-                                batchLookupFailures += 1
-                            }
-                        }
-                        reportBatchProgress()
-                        // Resolve all pack sizes first so the activity has one stable
-                        // item total, rather than a denominator that grows mid-download.
-                        let ready = try await withThrowingTaskGroup(of: (Int, RemotePack)?.self) { group in
-                            for item in pending {
-                                group.addTask { @MainActor in
-                                    try await self.prepareBatchPack(index: item.index, name: item.name,
-                                        client: client, updating: batchUpdating)
-                                }
-                            }
-                            var packs: [(Int, RemotePack)] = []
-                            for try await pack in group { if let pack { packs.append(pack) } }
-                            return packs
-                        }
-                        batchLookupReady = true
-                        reportBatchProgress()
-                        // No application-level cap on simultaneous packs.
-                        try await withThrowingTaskGroup(of: Void.self) { group in
-                            for (index, remote) in ready {
-                                group.addTask { @MainActor in
-                                    let worker = try await self.coordinator.batchWorker(directory: directory, name: remote.name)
-                                    try await self.installBatchPack(index: index, remote: remote,
-                                        client: client, worker: worker, updating: batchUpdating)
-                                }
-                            }
-                            try await group.waitForAll()
-                        }
-                        try Task.checkCancellation()
-                        if !batchUpdating { try await coordinator.orderBatch(links: links) }
-                        ImportActivity.shared.libraryChangeID += 1
-                        success = batchLookupFailures == 0 && batchCounts.values.allSatisfy { $0.failed == 0 } && !batchStatuses.contains { $0.status.hasPrefix("실패") }
-                        if success { try await coordinator.saveBatch(BatchImportDraft(origin: client.configuration.origin, links: [], updating: batchUpdating)) }
-                        await coordinator.endBatch(directory: directory, completed: success)
-                        batchApplied = success
-                        reportBatchProgress()
-                    } catch {
-                        // The task group has joined all children before releasing
-                        // the root lease, including when a user cancels the batch.
-                        if !batchUpdating { try? await coordinator.orderBatch(links: links) }
-                        ImportActivity.shared.libraryChangeID += 1
-                        await coordinator.endBatch(directory: directory, completed: false)
-                        throw error
-                    }
-                    message = success ? (updating ? "업데이트 완료" : "선택한 팩을 모두 적용했어요.") : "설치된 팩을 적용했어요. 실패한 팩은 다시 시도해 주세요."
-                    if !restoringOriginal { ImportActivity.shared.suggestOptimization(packIDs: newlyInstalledIDs, stickerIDs: newlyDownloadedStickerIDs) }
-                } catch {
-                    for index in batchStatuses.indices where batchStatuses[index].status == "대기 중" || batchStatuses[index].status == "다운로드 중" || batchStatuses[index].status == "팩 조회 중" || batchStatuses[index].status == "스티커 설치 중" || batchStatuses[index].status.hasPrefix("준비 ") {
-                        batchStatuses[index].status = "중단됨 · 다시 시도 가능"
-                    }
-                    message = error is CancellationError ? "중단했어요. 설치 완료한 팩은 유지해요." : error.localizedDescription
-                }
-                if !success { await coordinator.markBatchStopped(for: client.configuration.origin) }
-            }
-        }
+        return true
     }
 
-    private func prepareBatchPack(index: Int, name: String, client: WorkerClient,
-                                  updating: Bool) async throws -> (Int, RemotePack)? {
-        do {
-            try Task.checkCancellation()
-            batchStatuses[index].status = "팩 조회 중"
-            let remote: RemotePack
-            if updating, !restoringOriginal, let approved = approvedUpdates[name] { remote = approved.remote }
-            else { remote = try await client.pack(name: name, refresh: updating) }
-            try Task.checkCancellation()
-            batchStatuses[index].title = remote.title
-            var targetCount = remote.stickers.count
-            if updating, !restoringOriginal {
-                guard let existing = try await coordinator.installedPack(named: name) else { throw LibraryError.invalidOrder }
-                let entry = PackUpdateEntry(installed: existing, remote: remote,
-                    checkedAt: remote.fetchedAt.map(Date.init(timeIntervalSince1970:)) ?? Date())
-                approvedUpdates[name] = entry
-                switch updateScope {
-                case .all: break
-                case .additions: targetCount = existing.stickers.count + entry.difference.added.count + entry.difference.recovery.count
-                case .deletions: targetCount = existing.stickers.count - entry.difference.removed.count
-                case .changes: targetCount = existing.stickers.count
-                }
-                if !entry.difference.hasChanges(in: updateScope) {
-                    batchStatuses[index].status = "업데이트할 내용이 없어요"
-                    batchCounts[index] = ImportProgress(completed: 0, total: 0, failed: 0, applied: true)
-                    reportBatchProgress()
-                    return nil
-                }
-            }
-            batchStatuses[index].status = "대기 중"
-            batchCounts[index] = ImportProgress(completed: 0, total: targetCount, failed: 0)
-            reportBatchProgress()
-            return (index, remote)
-        } catch is CancellationError { throw CancellationError() }
-        catch {
-            if Task.isCancelled { throw CancellationError() }
-            batchStatuses[index].status = "실패 · " + error.localizedDescription
-            batchLookupFailures += 1
-            DownloadDiagnostics.shared.record("FAIL pack=\(name) stage=metadata " + DownloadDiagnostics.errorDetails(error))
-            reportBatchProgress()
-            return nil
-        }
-    }
-
-    private func installBatchPack(index: Int, remote: RemotePack, client: WorkerClient,
-                                  worker: ImportCoordinator, updating: Bool) async throws {
-        do {
-            try Task.checkCancellation()
-            if !updating, let installed = try await worker.installedResult(for: remote), installed.failed == 0 {
-                batchStatuses[index].status = "이미 설치됨 · 건너뜀"
-                batchCounts[index] = ImportProgress(completed: remote.stickers.count, total: remote.stickers.count, failed: 0, applied: true)
-            } else {
-                batchStatuses[index].status = "다운로드 중"
-                let receipt = try await worker.install(remote, client: client, updating: updating, restoringOriginal: restoringOriginal,
-                    expectedRevision: updating && !restoringOriginal ? approvedUpdates[remote.name]?.installed.revision : nil, updateScope: updateScope) { value in
-                    await self.updateBatchProgress(index: index, value: value)
-                }
-                batchCounts[index] = ImportProgress(completed: receipt.installed, total: receipt.total, failed: receipt.failed, applied: receipt.failed == 0)
-                if let current = try? await worker.installedPack(named: remote.name) {
-                    await PackUpdateService.shared.didInstall(remote: remote, installed: current)
-                }
-                if !receipt.downloadedStickerIDs.isEmpty {
-                    newlyInstalledIDs.insert("telegram-" + remote.name)
-                    newlyDownloadedStickerIDs.formUnion(receipt.downloadedStickerIDs)
-                }
-                batchStatuses[index].status = receipt.failed == 0 ? (updating ? "업데이트 완료" : "설치 완료") : "자동 재시도 종료 · 실패 항목 확인 필요"
-            }
-        } catch is CancellationError { throw CancellationError() }
-        catch {
-            if Task.isCancelled { throw CancellationError() }
-            batchStatuses[index].status = "실패 · " + error.localizedDescription
-            DownloadDiagnostics.shared.record("FAIL pack=\(remote.name) stage=install " + DownloadDiagnostics.errorDetails(error))
-            if let counts = batchCounts[index] {
-                batchCounts[index] = ImportProgress(completed: counts.completed, total: counts.total,
-                    failed: max(0, counts.total - counts.completed))
-            }
-        }
-        do { if !updating { try await coordinator.orderBatch(links: batchStatuses.map(\.link)) } }
-        catch { DownloadDiagnostics.shared.record("팩 정렬 · \(error.localizedDescription)") }
-        ImportActivity.shared.libraryChangeID += 1
-        reportBatchProgress()
-    }
-
-    private func updateBatchProgress(index: Int, value: ImportProgress) {
-        // An update may retain old items; cap displayed counts to the remote total.
-        let completed = min(value.total, max(0, value.completed))
-        batchCounts[index] = ImportProgress(completed: completed, total: value.total,
-            failed: min(max(0, value.failed), max(0, value.total - completed)), applied: value.applied)
-        batchStatuses[index].status = value.applied ? (updating ? "업데이트 완료" : "설치 완료") : (completed >= value.total ? "파일 적용 중" : (updating ? "스티커 업데이트 중" : "스티커 설치 중"))
-        reportBatchProgress()
-    }
-
-    private func reportBatchProgress() {
-        guard batchLookupReady else {
-            downloadSummary = "팩 목록 조회 중 · \(batchCounts.count)개 확인"
-            BackgroundWork.shared.report(id: backgroundID, completed: 0, total: 1, subtitle: downloadSummary)
-            return
-        }
-        let completed = batchCounts.values.reduce(0) { $0 + $1.completed }
-        let failed = batchCounts.values.reduce(0) { $0 + $1.failed }
-        let total = batchCounts.values.reduce(0) { $0 + $1.total }
-        let value = ImportProgress(completed: completed, total: total, failed: failed, applied: batchApplied)
-        downloadSummary = value.displayText
-        if batchLookupFailures > 0 { downloadSummary += " · 조회 실패 \(batchLookupFailures)팩" }
-        BackgroundWork.shared.report(id: backgroundID, completed: Int64(value.installedCount),
-            total: Int64(total), subtitle: downloadSummary, finalized: value.applied)
-    }
-    func itemProgress(id: UUID) -> ImportProgress? {
-        guard let index = batchStatuses.firstIndex(where: { $0.id == id }) else { return nil }
-        return batchCounts[index]
-    }
-
-    private func loadInstalledStatus(_ pack: RemotePack) async throws {
-        result = try await coordinator.installedResult(for: pack)
-        installed = !updating && result?.failed == 0
-    }
-    private func updateProgress(_ value: ImportProgress) {
-        progress = value
-        downloadSummary = value.displayText
-        BackgroundWork.shared.report(id: backgroundID, completed: Int64(value.installedCount), total: Int64(value.total), subtitle: downloadSummary, finalized: value.applied)
-    }
-    /// Only downloads interrupted by the process ending are resumed. A saved preview is not an
-    /// install request, and a cancelled or finished batch waits for the user.
-    func resumePendingDownload() async -> Bool {
-        await configure()
-        guard let client, let draft = try? await coordinator.batchDraft(for: client.configuration.origin),
-              !draft.links.isEmpty, draft.stopped != true else { return false }
-        let links = draft.updating ? draft.links : await incompleteLinks(draft.links)
-        guard let first = links.first else { return false }
-        updating = draft.updating
-        restoringOriginal = draft.restoringOriginal == true
-        updateScope = draft.updateScope ?? .all
-        link = first; additionalLinks = links.dropFirst().map { AdditionalPackLink(value: $0) }
-        downloadBatch()
-        return busy
-    }
-    func cancelIfImporting(packIDs: Set<String>) {
-        guard busy, !packIDs.isEmpty else { return }
-        let names = Set(inputLinks.compactMap { try? StickerLink.parse($0.value) }.map { "telegram-" + $0 })
-        if !names.isDisjoint(with: packIDs) { cancel() }
-    }
     func cancel() { operation?.cancel() }
+
+    /// A pack deleted on another device must not come back from this download.
+    func cancelIfImporting(packIDs: Set<String>) {
+        if busy, items.contains(where: { packIDs.contains($0.libraryID) }) { cancel() }
+    }
+
+    /// Only downloads interrupted by the process ending are resumed. A cancelled or
+    /// finished batch waits for the user.
+    static func resumeInterrupted() async {
+        guard let draft = try? await ImportDraftStore(root: ImportJobCache.defaultRoot).load(for: WorkerConfiguration.production.origin),
+              draft.stopped != true else { return }
+        let model = ImportModel(mode: draft.mode)
+        await model.prepare()
+        let names = draft.mode == .install ? await unfinished(draft.links) : draft.links.compactMap { try? StickerLink.parse($0) }
+        model.items = names.map { ImportItem(name: $0) }
+        model.start()
+    }
+
+    private static func title(_ mode: ImportMode, pack: String?) -> String {
+        let pack = pack ?? "스티커 팩"
+        return switch mode {
+        case .install: "\(pack) 설치"
+        case .update: "\(pack) 업데이트"
+        case .restore: "\(pack) 원본 복원"
+        }
+    }
+
+    private func run(_ names: [String], client: WorkerClient, writer: LibraryWriter, stickerIDs: Set<String>?) async {
+        await GalleryPreviewStore.shared.cancelForForegroundWork()
+        let kind: BackgroundWork.Kind = mode == .install ? .download : mode == .update ? .update : .restoreOriginal
+        let title = Self.title(mode, pack: names.count == 1 ? item(names[0])?.title : nil)
+        backgroundID = await BackgroundWork.shared.begin(kind: kind, title: title, work: .session(self)) { [weak self] in self?.cancel() }
+        report()
+        let origin = client.configuration.origin
+        let known = await Self.installedNames()
+        var downloaded = Set<String>()
+        do {
+            try await drafts.begin(names.map(StickerLink.address), mode: mode, origin: origin)
+            let batch = try await ImportBatch.begin(names: names, root: root, writer: writer)
+            do {
+                try await withThrowingTaskGroup(of: Set<String>.self) { group in
+                    for name in names {
+                        group.addTask { @MainActor in
+                            try await self.process(name, client: client, coordinator: batch.coordinator(for: name), stickerIDs: stickerIDs)
+                        }
+                    }
+                    for try await stickers in group { downloaded.formUnion(stickers) }
+                }
+                await batch.end(finished: finishedNames(of: names))
+            } catch {
+                // The task group has joined all children before the batch directory is released.
+                await batch.end(finished: finishedNames(of: names))
+                throw error
+            }
+        } catch {
+            for name in names { update(name) { if $0.phase.isActive { $0.phase = .stopped } } }
+            if !(error is CancellationError) { notice = ImportNotice(text: error.localizedDescription, isError: true) }
+        }
+        // Packs the user already arranged keep their place; only new ones take the order of this list.
+        if mode == .install { try? await writer.orderImported(ids: names.filter { !known.contains($0) }.map(StickerLink.libraryID)) }
+        // Stopping a run that has already finished every pack changes nothing.
+        await finish(origin: origin, cancelled: Task.isCancelled && !pending.isEmpty, downloaded: downloaded)
+    }
+
+    private func process(_ name: String, client: WorkerClient, coordinator: ImportCoordinator, stickerIDs: Set<String>?) async throws -> Set<String> {
+        do {
+            let existing = try await coordinator.installedPack(named: name)
+            if mode == .install, let existing, existing.missingCount == 0 {
+                update(name) { $0.title = existing.title; $0.phase = .alreadyInstalled }
+                report()
+                return []
+            }
+            update(name) { $0.phase = .lookingUp }
+            let remote = try await contents(of: name, client: client)
+            try Task.checkCancellation()
+            update(name) { $0.pack = remote; $0.title = remote.title; $0.phase = .waiting }
+            if items.count == 1 { BackgroundWork.shared.rename(id: backgroundID, title: Self.title(mode, pack: remote.title)) }
+            let updates = PackUpdateService.shared
+            let packID = StickerLink.libraryID(name)
+            let removedIDs = mode == .update ? await updates.removedStickerIDs(in: packID) : []
+            if mode == .update, let existing, existing.missingCount == 0,
+               !PackUpdateDifference(installed: existing, remote: remote, removedIDs: removedIDs).hasChanges {
+                update(name) { $0.phase = .unchanged }
+                report()
+                return []
+            }
+            let result = try await coordinator.install(remote, client: client, mode: mode, onlyIDs: stickerIDs, removedIDs: removedIDs,
+                expectedRevision: mode == .update ? existing?.revision : nil) { value in
+                await self.progress(name, value)
+            }
+            let failures = await ImportFailureStore.shared.load(name: name)
+            update(name) {
+                $0.progress = ImportProgress(completed: result.installed, total: result.total, failed: result.failed, applied: true)
+                $0.failures = failures
+                $0.phase = result.failed > 0 ? .partial(missing: result.failed)
+                    : mode == .install ? .installed : mode == .update ? .updated : .restored
+            }
+            if existing == nil || mode == .restore { await updates.forgetRemovedStickers(in: packID) }
+            if let current = try? await coordinator.installedPack(named: name) {
+                await updates.didInstall(remote: remote, installed: current)
+            }
+            activity.libraryChanged()
+            report()
+            return result.downloadedStickerIDs
+        } catch {
+            if error is CancellationError || Task.isCancelled { throw CancellationError() }
+            // Without progress nothing was downloaded, and the saved failures describe an earlier run.
+            let failures = item(name)?.progress == nil ? [] : await ImportFailureStore.shared.load(name: name)
+            update(name) { $0.failures = failures; $0.phase = ImportPhase(failure: error) }
+            DownloadDiagnostics.shared.record("FAIL pack=\(name) " + DownloadDiagnostics.errorDetails(error))
+            report()
+            return []
+        }
+    }
+
+    private func contents(of name: String, client: WorkerClient) async throws -> RemotePack {
+        if let reviewed = approved[name] { return reviewed }
+        if mode == .install, let shown = item(name)?.pack { return shown }
+        return try await client.pack(name: name, refresh: mode != .install, policy: .background)
+    }
+
+    private func progress(_ name: String, _ value: ImportProgress) {
+        update(name) {
+            $0.progress = value
+            $0.phase = value.completed + value.failed >= value.total ? .applying : .downloading
+        }
+        report()
+    }
+
+    private func finish(origin: URL, cancelled: Bool, downloaded: Set<String>) async {
+        let remaining = pending
+        let succeeded = remaining.isEmpty && !items.contains { $0.phase.isUnavailable }
+        // Links that cannot succeed later are not offered again; the pack page still offers a retry.
+        let worthRetrying = remaining.filter { item in
+            item.phase == .stopped || item.failures.isEmpty || item.failures.contains(where: \.isRecoverable)
+        }
+        try? await drafts.finish(remaining: worthRetrying.map(\.link), mode: mode, origin: origin)
+        stage = .finished
+        if cancelled {
+            let reason = BackgroundWork.shared.wasEndedBySystem(backgroundID) ? "앱 밖에서 작업이 중단됐어요." : "중단했어요."
+            notice = ImportNotice(text: reason + " 다시 시작하면 받아 둔 스티커부터 이어서 진행해요.")
+        }
+        if mode != .restore, !downloaded.isEmpty {
+            activity.optimizationSuggestion = OptimizationRequest(stickerIDs: downloaded)
+        }
+        report(finalized: succeeded)
+        let detail = succeeded ? summaryOfSuccess : "\(remaining.count)팩을 끝내지 못했어요. 앱에서 다시 시도할 수 있어요."
+        BackgroundWork.shared.end(id: backgroundID, success: succeeded, detail: detail, cancelled: cancelled)
+        backgroundID = nil
+    }
+
+    private var summaryOfSuccess: String {
+        items.count == 1 ? "\(items[0].title) \(items[0].phase.text)" : "\(items.count)팩을 모두 마쳤어요."
+    }
+
+    private func report(finalized: Bool = false) {
+        BackgroundWork.shared.report(id: backgroundID, completed: Int64(fraction * 1_000), total: 1_000,
+            subtitle: summary, finalized: finalized)
+    }
+
+    // MARK: Helpers
+
+    private func item(_ name: String) -> ImportItem? { items.first { $0.name == name } }
+    private func update(_ name: String, _ change: (inout ImportItem) -> Void) {
+        if let index = items.firstIndex(where: { $0.name == name }) { change(&items[index]) }
+    }
+    private func finishedNames(of names: [String]) -> [String] { names.filter { item($0)?.phase.isComplete == true } }
+
+    private static func snapshot() async -> [PackManifestV1] {
+        (try? await LibrarySnapshotLoader.shared.loadShared().snapshot.packs) ?? []
+    }
+    private static func installedNames() async -> Set<String> { Set(await snapshot().compactMap(\.telegramName)) }
+    private static func unfinished(_ links: [String]) async -> [String] {
+        let complete = Set(await snapshot().filter { $0.missingCount == 0 }.compactMap(\.telegramName))
+        return links.compactMap { try? StickerLink.parse($0) }.filter { !complete.contains($0) }
+    }
 }

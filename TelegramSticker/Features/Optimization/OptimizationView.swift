@@ -1,51 +1,87 @@
 import SwiftUI
 
 struct OptimizationView: View {
-    @Bindable private var model: OptimizationSession
+    let session: OptimizationSession
     @Environment(\.dismiss) private var dismiss
-    init(request: OptimizationRequest) { _model = Bindable(wrappedValue: OptimizationCenter.shared.session(for: request)) }
-    init(model: OptimizationSession) { _model = Bindable(wrappedValue: model) }
+    @Environment(AppRouter.self) private var router
+    private var activity: LibraryActivity { .shared }
+
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    Text("최대 256px · GIF 최대 15fps로 최적화해 바로 적용해요. 작은 원본은 확대하지 않고, 더 작아진 파일만 적용해요.")
-                        .font(.subheadline).foregroundStyle(.secondary)
-                    if model.running {
-                        HStack {
-                            ProgressView().controlSize(.small)
-                            Text("용량 최적화 중").font(.subheadline.bold())
-                            Spacer()
-                            Text("\(Int(model.progress * 100))%").monospacedDigit()
-                                .contentTransition(.numericText(value: model.progress)).appMotion(model.progress)
-                            Button("중단") { model.cancel() }.appGlassButton()
-                        }
-                        ProgressView(value: model.progress).appMotion(model.progress)
-                    }
-                    if let message = model.message { Text(message).accessibilityIdentifier("optimizationResult") }
-                    if !model.running {
-                        if !model.finished || model.retryable {
-                            Button("다시 시도") { model.start(retrying: true) }.appGlassButton(prominent: true)
-                                .disabled(ImportActivity.shared.count > 0)
-                        }
-                        if !model.sourceLinks.isEmpty {
-                            Button("Telegram 원본으로 복원", systemImage: "arrow.uturn.backward") { model.restoreOriginals() }
-                                .appGlassButton().disabled(ImportActivity.shared.count > 0)
-                        }
-                    }
-                    Text("원본 복원은 저장된 Telegram 링크에서 다시 받아 교체하며, 준비가 끝날 때까지 현재 팩을 유지해요.")
-                        .font(.footnote).foregroundStyle(.secondary)
-                }.appMotion([model.message ?? "", "\(model.running)", "\(model.finished)", "\(model.retryable)"])
-                    .padding().frame(maxWidth: 760).frame(maxWidth: .infinity)
+                VStack(spacing: 24) {
+                    status
+                    Text("스티커를 최대 256px, 초당 15프레임으로 줄여요. 이미 작은 파일은 그대로 둬요.")
+                        .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                }
+                .padding(24).padding(.top, 16)
+                .frame(maxWidth: 480).frame(maxWidth: .infinity)
             }
-            .accessibilityIdentifier("optimizationList")
+            .scrollBounceBehavior(.basedOnSize)
+            .safeAreaBar(edge: .bottom) {
+                actions.padding(.horizontal, 20).padding(.vertical, 12).frame(maxWidth: 480)
+            }
             .navigationTitle("용량 최적화").navigationBarTitleDisplayMode(.inline)
-            .modifier(KeyboardPermissionReminder(working: model.running))
-            .toolbar { AppModalCloseToolbar(title: model.running ? "작업 유지하고 닫기" : "닫기", accessibilityID: "closeOptimization") { dismiss() } }
-            .sheet(item: $model.restoreImport) { ImportView(model: $0) }
-            .onAppear { model.start() }
+            .toolbar { SheetCloseButton(accessibilityID: "closeOptimization") { dismiss() } }
         }
-        .appModalBackground()
-        .workNotificationScreen("optimization:" + model.id.uuidString)
+        .presentationDetents([.medium, .large])
+        .appSheetBackground()
+        .workNotificationScreen("optimization:" + session.id.uuidString)
+    }
+
+    @ViewBuilder private var status: some View {
+        switch session.state {
+        case .running:
+            VStack(spacing: 16) {
+                ProgressRing(fraction: session.fraction).frame(width: 96, height: 96)
+                    .overlay {
+                        Text(session.fraction, format: .percent.precision(.fractionLength(0)))
+                            .font(.title3.bold().monospacedDigit()).contentTransition(.numericText()).appMotion(session.completed)
+                    }
+                VStack(spacing: 4) {
+                    Text("스티커를 줄이는 중").font(.title3.bold())
+                    Text(session.total > 0 ? session.summary : "준비하는 중").font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+                }
+            }
+        case .finished(let result):
+            VStack(spacing: 8) {
+                Image(systemName: result.isTotalFailure ? "exclamationmark.circle.fill" : "checkmark.circle.fill").font(.system(size: 56))
+                    .foregroundStyle(result.isTotalFailure ? .orange : .green).accessibilityHidden(true)
+                Text(session.summary).font(.title2.bold()).multilineTextAlignment(.center).accessibilityIdentifier("optimizationResult")
+                if result.optimizedPacks > 0 { Text("팩 \(result.optimizedPacks)개에 적용했어요.").foregroundStyle(.secondary) }
+                ForEach(result.failures, id: \.self) { Text($0).font(.footnote).foregroundStyle(.red) }
+            }
+        case .failed(let reason):
+            VStack(spacing: 8) {
+                Image(systemName: "exclamationmark.circle.fill").font(.system(size: 56)).foregroundStyle(.orange).accessibilityHidden(true)
+                Text(reason).font(.headline).multilineTextAlignment(.center).accessibilityIdentifier("optimizationFailure")
+            }
+        }
+    }
+
+    @ViewBuilder private var actions: some View {
+        switch session.state {
+        case .running:
+            Button { session.cancel() } label: { Text("중단").frame(maxWidth: .infinity) }.appButton().controlSize(.large)
+        case .finished:
+            VStack(spacing: 10) {
+                restoreButton
+                Button { dismiss() } label: { Text("완료").frame(maxWidth: .infinity) }.appButton(.primary).controlSize(.large)
+            }
+        case .failed:
+            VStack(spacing: 10) {
+                restoreButton
+                Button { session.start() } label: { Text("다시 시도").frame(maxWidth: .infinity) }
+                    .appButton(.primary).controlSize(.large).disabled(activity.isBusy)
+            }
+        }
+    }
+
+    /// Also after a stop or a second run: packs reduced earlier can still go back.
+    @ViewBuilder private var restoreButton: some View {
+        if !session.packs.isEmpty {
+            Button { router.restoreOriginals(session.packs) } label: { Text("원본으로 되돌리기").frame(maxWidth: .infinity) }
+                .appButton().controlSize(.large).disabled(activity.isBusy)
+        }
     }
 }

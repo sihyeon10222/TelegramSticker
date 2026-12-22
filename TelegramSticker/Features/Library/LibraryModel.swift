@@ -1,6 +1,4 @@
 import SwiftUI
-import UIKit
-import UniformTypeIdentifiers
 
 @MainActor @Observable
 final class LibraryModel {
@@ -94,22 +92,25 @@ final class LibraryModel {
     }
 
     func delete(ids: [String]) async {
-        guard let writer, !isBusy, !ids.isEmpty else { return }
+        guard let writer, !isBusy, !ids.isEmpty, let lease = LibraryActivity.shared.beginDirectChange() else { return }
         isBusy = true
-        defer { isBusy = false }
+        defer { isBusy = false; lease.end(); LibraryActivity.shared.libraryChanged() }
         do {
-            for id in ids { try await writer.delete(id: id) }
+            for id in ids {
+                try await writer.delete(id: id)
+                if let name = StickerLink.packName(libraryID: id) { await ImportFailureStore.shared.remove(name: name) }
+            }
             await refresh()
         } catch { message = error.localizedDescription; await reloadPreservingMessage() }
     }
 
     func move(from: IndexSet, to: Int) async {
-        guard let writer, !isBusy else { return }
+        guard let writer, !isBusy, let lease = LibraryActivity.shared.beginDirectChange() else { return }
         var reordered = packs
         reordered.move(fromOffsets: from, toOffset: to)
         packs = reordered
         isBusy = true
-        defer { isBusy = false }
+        defer { isBusy = false; lease.end() }
         do {
             try await writer.reorder(ids: reordered.map(\.id))
             await refresh()

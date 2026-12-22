@@ -1,5 +1,4 @@
 import SwiftUI
-import UIKit
 
 struct StickerLargePreview: UIViewRepresentable {
     let sticker: Sticker
@@ -12,8 +11,7 @@ struct StickerLargePreview: UIViewRepresentable {
         view.setContentHuggingPriority(.defaultLow, for: .vertical)
         view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         view.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
-        view.accessibilityLabel = sticker.name; view.isAccessibilityElement = true
-        view.accessibilityIdentifier = "previewImage"
+        view.isAccessibilityElement = false
         return view
     }
     // UIImageView's intrinsic size changes as posters and GIF frames arrive.
@@ -27,14 +25,15 @@ struct StickerLargePreview: UIViewRepresentable {
         // Include file URLs so a new installed revision cannot keep an old poster or GIF.
         if coordinator.sticker != sticker || coordinator.pixels != pixels {
             coordinator.task?.cancel()
+            // The same sticker at another size keeps its picture until the sharper one is ready.
+            let current = coordinator.sticker == sticker ? view.image : nil
             coordinator.sticker = sticker
             coordinator.pixels = pixels
-            view.accessibilityLabel = sticker.name
             // Configure playback immediately. Poster loading and GIF preparation are
             // independent, so neither scrolling nor a later SwiftUI update starts it.
             // Decoding a 512px original costs over ten times the small playback copy.
             view.configure(url: pixels <= 128 ? sticker.playbackURL ?? sticker.animationURL : sticker.animationURL,
-                poster: coordinator.images.cachedThumbnail(for: sticker, pixels: pixels),
+                poster: coordinator.images.cachedThumbnail(for: sticker, pixels: pixels) ?? current,
                 pixels: pixels, repeatForever: true)
             coordinator.task = Task { @MainActor [weak view] in
                 let poster = await coordinator.images.thumbnailAsync(for: sticker, pixels: pixels)

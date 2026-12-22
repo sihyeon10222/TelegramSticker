@@ -142,7 +142,7 @@ final class GalleryPreviewItem {
                 guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
                 return CGImageSourceCreateThumbnailAtIndex(source, 0, [
                     kCGImageSourceCreateThumbnailFromImageAlways: true,
-                    kCGImageSourceThumbnailMaxPixelSize: 96, kCGImageSourceShouldCache: false
+                    kCGImageSourceThumbnailMaxPixelSize: GalleryPreviewStore.posterPixels, kCGImageSourceShouldCache: false
                 ] as CFDictionary)
             }.value
             guard self.token == token, !Task.isCancelled else { return }
@@ -155,6 +155,9 @@ final class GalleryPreviewItem {
 /// Preview work never registers BackgroundWork, installs packs or posts notifications.
 actor GalleryPreviewStore {
     static let shared = GalleryPreviewStore()
+    /// Sharp enough for a quarter of a phone's width; animations stay smaller because they are converted here.
+    nonisolated static let posterPixels = 224
+    nonisolated static let animationPixels = 128
     private struct Job { let id: UUID; let task: Task<GalleryPreviewFiles, Error> }
     private var jobs: [String: Job] = [:]
     private var visible = Set<String>()
@@ -165,7 +168,7 @@ actor GalleryPreviewStore {
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("GalleryPreviews/v1")
     }
     nonisolated static func key(pack: String, sticker: RemoteSticker) -> String {
-        let value = "v1|\(pack)|\(sticker.id)|\(sticker.format)|\(sticker.fileSize ?? 0)|\(sticker.width)x\(sticker.height)"
+        let value = "v2|\(pack)|\(sticker.id)|\(sticker.format)|\(sticker.fileSize ?? 0)|\(sticker.width)x\(sticker.height)"
         return SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
     }
     func setVisible(_ key: String, _ showing: Bool) {
@@ -315,7 +318,7 @@ actor GalleryPreviewStore {
             try Task.checkCancellation()
             guard maintenance == 0 else { throw CancellationError() }
             let data = try Data(contentsOf: source, options: .mappedIfSafe)
-            let quality = AnimationQuality(pixels: 96, fps: 15)
+            let quality = AnimationQuality(pixels: Self.animationPixels, fps: 15)
             let converted: ConvertedAnimation
             if sticker.format == "animated" { converted = try await TGSConverter.convert(data, output: workingGIF, quality: quality) }
             else { converted = try await WebMConverter().convert(data, output: workingGIF, quality: quality) }
@@ -338,7 +341,7 @@ actor GalleryPreviewStore {
               let height = properties[kCGImagePropertyPixelHeight] as? Int,
               width > 0, height > 0, width <= 1024, height <= 1024,
               let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: 96,
+                kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: posterPixels,
                 kCGImageSourceShouldCache: false] as CFDictionary) else { throw LibraryError.invalidImage }
         let output = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(output, UTType.png.identifier as CFString, 1, nil) else { throw LibraryError.invalidImage }

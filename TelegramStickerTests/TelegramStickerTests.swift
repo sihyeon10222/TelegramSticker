@@ -90,7 +90,7 @@ struct TelegramStickerTests {
         }
     }
 
-    @Test func embeddedKeyboardHasIdenticalSamplesAndOpenAccessConfiguration() throws {
+    @Test func embeddedKeyboardRequestsOpenAccess() throws {
         let plugins = try #require(Bundle.main.builtInPlugInsURL)
         let keyboard = try #require(Bundle(url: plugins.appendingPathComponent("StickerKeyboard.appex")))
         #expect(Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String == "StickerBridge")
@@ -99,11 +99,6 @@ struct TelegramStickerTests {
         let attributes = try #require(extensionInfo["NSExtensionAttributes"] as? [String: Any])
         #expect(attributes["RequestsOpenAccess"] as? Bool == true)
         #expect(attributes["IsASCIICapable"] as? Bool == false)
-        for sticker in Sticker.all {
-            let appURL = try #require(sticker.fileURL())
-            let keyboardURL = try #require(sticker.fileURL(in: keyboard))
-            #expect(try Data(contentsOf: appURL) == Data(contentsOf: keyboardURL))
-        }
     }
 
     @Test func permissionIsEvaluatedForEachCopy() throws {

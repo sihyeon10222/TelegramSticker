@@ -1,146 +1,155 @@
 import Foundation
 import Observation
 
-struct SyncDownloadItem: Identifiable {
-    let id: String
-    let title: String
-    let status: String
-    let failed: Bool
-}
-
-/// Connects cloud membership to the existing import pipeline without linking imports into the keyboard.
+/// Brings the library in line with the packs that CloudKit lists, through the ordinary import pipeline.
 @MainActor @Observable
 final class SyncDownloadCoordinator {
     static let shared = SyncDownloadCoordinator()
     private(set) var pendingPacks: [SyncDownloadItem] = []
-    private var statuses: [String: (String, Bool)] = [:]
-    private var operation: Task<Void, Never>?
-    private var download: Task<ImportResult, Error>?
-    private var downloadingID: String?
-    private var needsAnotherPass = false
-    private var attempted = Set<String>()
-    private var lastScope: String?
-    private var backgroundID: String?
 
+    private static let retryInterval: TimeInterval = 15 * 60
+    @ObservationIgnored private var states: [String: SyncDownloadItem.State] = [:]
+    @ObservationIgnored private var scope: String?
+    @ObservationIgnored private var operation: Task<Void, Never>?
+    @ObservationIgnored private var needsAnotherPass = false
+    @ObservationIgnored private var download: (packID: String, task: Task<ImportResult, Error>)?
+    private var sync: LibrarySyncService { .shared }
+    private var activity: LibraryActivity { .shared }
+
+    /// Runs every minute while the app is active. Failures wait for their next turn unless the user asks.
     func reconcile(retryFailures: Bool = false) {
-        let sync = LibrarySyncService.shared
         guard sync.enabled, LibraryChangeJournal.cloudKitConfigured else {
-            operation?.cancel(); download?.cancel(); pendingPacks = []
+            operation?.cancel(); download?.task.cancel(); pendingPacks = []
             return
         }
-        if lastScope != LibraryChangeJournal.scope {
-            lastScope = LibraryChangeJournal.scope
-            attempted.removeAll(); statuses = [:]
-        }
-        let active = Set(sync.desiredPacks.map(\.id))
-        if let downloadingID, !active.contains(downloadingID) { download?.cancel() }
-        ImportActivity.shared.current?.cancelIfImporting(packIDs: sync.deletedPackIDs)
-        if retryFailures { attempted.removeAll(); statuses = [:] }
+        if scope != LibraryChangeJournal.scope || retryFailures { states = [:] }
+        scope = LibraryChangeJournal.scope
+        if let download, !sync.desiredPacks.contains(where: { $0.id == download.packID }) { download.task.cancel() }
+        (activity.session as? ImportModel)?.cancelIfImporting(packIDs: sync.deletedPackIDs)
         needsAnotherPass = true
         guard operation == nil else { return }
         operation = Task {
-            defer {
-                operation = nil
-                if needsAnotherPass { reconcile() }
-            }
-            while needsAnotherPass && !Task.isCancelled {
+            while needsAnotherPass, !Task.isCancelled {
                 needsAnotherPass = false
-                await applyDesired()
+                do { try await applyDesired() }
+                catch is CancellationError {}
+                catch { DownloadDiagnostics.shared.record("iCloud 팩 반영 실패 · " + error.localizedDescription) }
             }
+            operation = nil
+            if needsAnotherPass { reconcile() }
         }
     }
 
-    private func applyDesired() async {
-        let sync = LibrarySyncService.shared
-        guard let writer = LibraryWriter.shared, let reader = try? LibraryReader.shared() else { return }
-        do {
-            // A deletion cancels a matching import first; publication is serialized by LibraryWriter.
-            while ImportActivity.shared.count > 0 {
-                try Task.checkCancellation()
-                try await Task.sleep(for: .milliseconds(250))
-            }
-            for id in sync.deletedPackIDs {
-                try Task.checkCancellation()
-                try await writer.delete(id: id, syncOrigin: true)
-            }
-            let snapshot = try reader.snapshot(resolvingFiles: false)
-            let installed = Set(snapshot.packs.filter {
-                ($0.pendingStickerIDs?.isEmpty != false) || !FileManager.default.fileExists(atPath: self.downloadRoot($0.id).path)
-            }.map(\.id))
-            publishPending(installed: installed)
-            for pack in sync.desiredPacks where !installed.contains(pack.id) && !attempted.contains(pack.id) {
-                try Task.checkCancellation()
-                guard sync.enabled, sync.desiredPacks.contains(where: { $0.id == pack.id }) else { continue }
-                // User-initiated imports/optimization keep priority.
-                if ImportActivity.shared.count > 0 { needsAnotherPass = true; break }
-                attempted.insert(pack.id)
-                downloadingID = pack.id
-                statuses[pack.id] = ("준비 중", false)
-                publishPending(installed: Set(try reader.index().packs.map(\.id)))
-                ImportActivity.shared.count += 1
-                let task = Task<ImportResult, Error> {
-                    defer { ImportActivity.shared.count = max(0, ImportActivity.shared.count - 1) }
-                    await GalleryPreviewStore.shared.cancelForForegroundWork()
-                    let root = self.downloadRoot(pack.id)
-                    let coordinator = ImportCoordinator(writer: writer, root: root, syncOrigin: true)
-                    guard let configuration = try ImportSettings.load() else { throw StickerImportError.invalidConfiguration }
-                    let client = WorkerClient(configuration: configuration)
-                    self.backgroundID = await BackgroundWork.shared.begin(kind: .download, title: "iCloud 팩 설치 · " + pack.title) { self.download?.cancel() }
-                    var success = false
-                    defer {
-                        BackgroundWork.shared.end(id: self.backgroundID, success: success, cancelled: Task.isCancelled)
-                        self.backgroundID = nil
-                    }
-                    let remote = try await client.pack(name: pack.telegramName)
-                    try Task.checkCancellation()
-                    let result = try await coordinator.install(remote, client: client) { progress in
-                        await self.report(packID: pack.id, progress: progress)
-                    }
-                    success = result.failed == 0
-                    return result
-                }
-                download = task
-                do {
-                    let result = try await task.value
-                    if result.failed > 0 { statuses[pack.id] = ("일부 설치 실패 · 다시 시도", true) }
-                    else { statuses.removeValue(forKey: pack.id); try? FileManager.default.removeItem(at: downloadRoot(pack.id)) }
-                } catch is CancellationError {
-                    statuses[pack.id] = ("중단됨 · 다시 시도", true)
-                } catch { statuses[pack.id] = ("실패 · " + error.localizedDescription, true) }
-                download = nil; downloadingID = nil
-                ImportActivity.shared.libraryChangeID += 1
-                publishPending(installed: Set(try reader.index().packs.map(\.id)))
-                // Re-read remote deletion after awaiting network/conversion.
-                if sync.deletedPackIDs.contains(pack.id) { try await writer.delete(id: pack.id, syncOrigin: true) }
-            }
+    private func applyDesired() async throws {
+        guard let writer = LibraryWriter.shared else { throw LibraryError.unavailable }
+        // A deletion cancels a matching import first. Work the user started keeps priority.
+        while activity.isBusy { try await Task.sleep(for: .milliseconds(250)) }
+        let library = try await librarySnapshot()
+        for pack in library.references where sync.deletedPackIDs.contains(pack.id) {
+            try await writer.delete(id: pack.id, syncOrigin: true)
+            activity.libraryChanged()
+        }
+        let complete = Set(library.packs.filter { $0.missingCount == 0 || !FileManager.default.fileExists(atPath: downloadRoot($0.id).path) }.map(\.id))
+        let missing = sync.desiredPacks.filter { !complete.contains($0.id) }
+        for pack in missing where states[pack.id] == nil { states[pack.id] = await initialState(of: pack) }
+        pendingPacks = missing.map { SyncDownloadItem(id: $0.id, title: $0.title, state: states[$0.id] ?? .waiting) }
+
+        for pack in missing {
             try Task.checkCancellation()
-            let current = try reader.index().packs.map(\.id)
-            let desired = sync.desiredPacks.map(\.id)
-            let order = desired.filter { current.contains($0) } + current.filter { !desired.contains($0) }
-            if current != order { try await writer.reorder(ids: order, syncOrigin: true) }
-            publishPending(installed: Set(try reader.index().packs.map(\.id)))
-            ImportActivity.shared.libraryChangeID += 1
-        } catch is CancellationError { }
-        catch {
-            for pack in sync.desiredPacks where statuses[pack.id] == nil { statuses[pack.id] = (error.localizedDescription, true) }
+            guard sync.enabled, sync.desiredPacks.contains(where: { $0.id == pack.id }) else { continue }
+            var isRetry = false
+            if case .failed(_, let date) = states[pack.id] {
+                guard date <= Date() else { continue }
+                isRetry = true
+            }
+            guard let lease = activity.begin(.syncing) else { needsAnotherPass = true; break }
+            await install(pack, writer: writer, isRetry: isRetry)
+            lease.end()
+            // The pack may have been deleted on another device during the download.
+            if sync.deletedPackIDs.contains(pack.id) {
+                try await writer.delete(id: pack.id, syncOrigin: true)
+                activity.libraryChanged()
+            }
+        }
+
+        // The references include packs that cannot be read, which an order has to list as well.
+        let current = try await librarySnapshot().references.map(\.id)
+        let desired = sync.desiredPacks.map(\.id)
+        let order = desired.filter { current.contains($0) } + current.filter { !desired.contains($0) }
+        if current != order {
+            try await writer.reorder(ids: order, syncOrigin: true)
+            activity.libraryChanged()
         }
     }
-    private func report(packID: String, progress: ImportProgress) {
-        statuses[packID] = (progress.displayText, false)
-        BackgroundWork.shared.report(id: backgroundID, completed: Int64(progress.installedCount), total: Int64(progress.total), subtitle: progress.displayText)
-        publishPending(installed: Set((try? LibraryReader.shared().index().packs.map(\.id)) ?? []))
+
+    private func install(_ pack: SyncedPack, writer: LibraryWriter, isRetry: Bool) async {
+        await GalleryPreviewStore.shared.cancelForForegroundWork()
+        let title = "\(pack.title) 설치"
+        let background = await BackgroundWork.shared.begin(kind: isRetry ? .automaticRetry : .download, title: title) { self.download?.task.cancel() }
+        let root = downloadRoot(pack.id)
+        let task = Task {
+            let client = WorkerClient(configuration: .production)
+            let remote = try await client.pack(name: pack.telegramName, policy: .background)
+            return try await ImportCoordinator(writer: writer, root: root, syncOrigin: true).install(remote, client: client) { progress in
+                await self.report(progress, packID: pack.id, background: background)
+            }
+        }
+        download = (pack.id, task)
+        var success = false
+        do {
+            let result = try await task.value
+            activity.libraryChanged()
+            success = result.failed == 0
+            if success {
+                // An existing directory marks a pack that sync still has to complete.
+                try? FileManager.default.removeItem(at: root)
+                states[pack.id] = nil
+                pendingPacks.removeAll { $0.id == pack.id }
+            } else { setState(await incompleteState(of: pack, retriesAt: Date() + Self.retryInterval), packID: pack.id) }
+        } catch is CancellationError {
+            setState(.failed("중단했어요", retriesAt: .distantFuture), packID: pack.id)
+        } catch {
+            setState(.failed(error.localizedDescription, retriesAt: Self.isTemporary(error) ? Date() + Self.retryInterval : .distantFuture), packID: pack.id)
+        }
+        download = nil
+        BackgroundWork.shared.end(id: background, success: success, cancelled: task.isCancelled)
     }
+
+    private func report(_ progress: ImportProgress, packID: String, background: String?) {
+        setState(.downloading(progress), packID: packID)
+        BackgroundWork.shared.report(id: background, completed: Int64(progress.installedCount), total: Int64(progress.total),
+                                     subtitle: "\(progress.installedCount)/\(progress.total)개")
+    }
+
+    private func setState(_ state: SyncDownloadItem.State, packID: String) {
+        states[packID] = state
+        if let index = pendingPacks.firstIndex(where: { $0.id == packID }) { pendingPacks[index].state = state }
+    }
+
+    /// After a launch, a pack with failures continues as an automatic retry, or not at all when nothing can come of it.
+    private func initialState(of pack: SyncedPack) async -> SyncDownloadItem.State {
+        guard FileManager.default.fileExists(atPath: downloadRoot(pack.id).path),
+              await !ImportFailureStore.shared.load(name: pack.telegramName).isEmpty else { return .waiting }
+        return await incompleteState(of: pack, retriesAt: Date())
+    }
+
+    private func incompleteState(of pack: SyncedPack, retriesAt date: Date) async -> SyncDownloadItem.State {
+        let failures = await ImportFailureStore.shared.load(name: pack.telegramName)
+        return .failed("스티커 \(failures.count)개를 받지 못했어요", retriesAt: failures.contains(where: \.isRecoverable) ? date : .distantFuture)
+    }
+
+    private static func isTemporary(_ error: Error) -> Bool {
+        switch error {
+        case StickerImportError.network, StickerImportError.importInProgress, StickerImportError.server(_, retryable: true, _): true
+        default: false
+        }
+    }
+
+    private func librarySnapshot() async throws -> LibrarySnapshot {
+        try await LibrarySnapshotLoader.shared.loadShared().snapshot
+    }
+
     private func downloadRoot(_ id: String) -> URL {
         LibraryChangeJournal.root.appendingPathComponent("Downloads/" + LibraryChangeJournal.scope + "/" + id, isDirectory: true)
-    }
-    private func publishPending(installed: Set<String>) {
-        let snapshot = try? LibraryReader.shared().snapshot(resolvingFiles: false)
-        let partialIDs = Set((snapshot?.packs ?? []).filter { $0.pendingStickerIDs?.isEmpty == false }.map(\.id))
-        pendingPacks = LibrarySyncService.shared.desiredPacks.compactMap { pack in
-            let state = statuses[pack.id]
-            let partial = partialIDs.contains(pack.id) && FileManager.default.fileExists(atPath: downloadRoot(pack.id).path)
-            guard !installed.contains(pack.id) || state?.1 == true || partial else { return nil }
-            return SyncDownloadItem(id: pack.id, title: pack.title, status: state?.0 ?? (partial ? "일부 설치 실패 · 다시 시도" : "다운로드 대기 중"), failed: state?.1 ?? partial)
-        }
     }
 }

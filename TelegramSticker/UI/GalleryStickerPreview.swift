@@ -1,6 +1,6 @@
 import SwiftUI
-import ImageIO
 
+/// A remote sticker from the preview cache: its poster first, then its animation.
 struct GalleryStickerPreview: View {
     let pack: String
     let sticker: RemoteSticker
@@ -8,38 +8,31 @@ struct GalleryStickerPreview: View {
     let visible: Bool
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Bindable private var cache = GalleryPreviewState.shared
-    @Bindable private var item: GalleryPreviewItem
-    init(pack: String, sticker: RemoteSticker, client: WorkerClient, visible: Bool) {
-        self.pack = pack; self.sticker = sticker; self.client = client; self.visible = visible
-        item = GalleryPreviewState.shared.item(key: GalleryPreviewStore.key(pack: pack, sticker: sticker))
-    }
-    private var runnable: Bool { visible && scenePhase == .active && ImportActivity.shared.count == 0 && !cache.maintaining }
+    private var cache: GalleryPreviewState { .shared }
     private var key: String { GalleryPreviewStore.key(pack: pack, sticker: sticker) }
+    private var item: GalleryPreviewItem { cache.item(key: key) }
+    // Previews share the per-minute request budget with an installation.
+    private var runnable: Bool { visible && scenePhase == .active && !LibraryActivity.shared.isBusy && !cache.maintaining }
+
     var body: some View {
-        VStack(spacing: 4) {
-            ZStack {
-                if let files = item.files, files.poster != nil || files.animation != nil {
-                    GalleryPlayback(files: files, poster: item.poster, paused: !runnable || reduceMotion)
-                } else {
-                    Image(systemName: sticker.format == "static" ? "photo" : "play.square").foregroundStyle(.secondary)
-                }
+        ZStack {
+            if let files = item.files, files.poster != nil || files.animation != nil {
+                GalleryPlayback(files: files, poster: item.poster, paused: !runnable || reduceMotion)
+                    .clipShape(.rect(cornerRadius: 8))
+            } else {
+                RoundedRectangle(cornerRadius: 12).fill(Color(uiColor: .quaternarySystemFill))
             }
-            .appMotion(item.files?.poster != nil || item.files?.animation != nil)
-            .padding(4).frame(height: 64).frame(maxWidth: .infinity)
-            .background(Color(uiColor: .tertiarySystemFill).opacity(0.35), in: RoundedRectangle(cornerRadius: 10))
-            .overlay(alignment: .bottomTrailing) {
-                if sticker.format != "static" { Text("GIF").font(.system(size: 8, weight: .semibold)).foregroundStyle(.secondary).padding(4) }
-            }
-            Text(sticker.emoji ?? "스티커").font(.caption2).lineLimit(1)
         }
+        .appMotion(item.files?.poster != nil || item.files?.animation != nil)
+        .aspectRatio(1, contentMode: .fit)
         .task(id: "\(runnable)-\(reduceMotion)-\(cache.generation)") {
             await GalleryPreviewStore.shared.setVisible(key, runnable)
             guard runnable else { return }
             item.load(pack: pack, sticker: sticker, client: client, animate: !reduceMotion)
         }
-        .onChange(of: scenePhase) { _, phase in if phase != .active { item.cancel() } }
+        // Loading outlives the cell: scrolling away and back must not download and convert again.
         .onDisappear { Task { await GalleryPreviewStore.shared.setVisible(key, false) } }
+        .accessibilityHidden(true)
     }
 }
 
@@ -61,9 +54,8 @@ private struct GalleryPlayback: UIViewRepresentable {
         let id = (files.poster?.path ?? "") + "|" + (files.animation?.path ?? "")
         guard context.coordinator.id != id else { return }
         context.coordinator.id = id
-        view.configure(url: files.animation, poster: poster, pixels: 96, repeatForever: true)
+        view.configure(url: files.animation, poster: poster, pixels: GalleryPreviewStore.animationPixels, repeatForever: true)
     }
-
     func makeCoordinator() -> Coordinator { Coordinator() }
     final class Coordinator { var id: String? }
     static func dismantleUIView(_ view: GIFPlaybackView, coordinator: Coordinator) { view.stop() }

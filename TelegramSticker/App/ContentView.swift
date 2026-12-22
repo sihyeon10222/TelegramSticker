@@ -1,183 +1,113 @@
 import SwiftUI
-import Combine
 import UIKit
 import UniformTypeIdentifiers
 
-enum AppTab: Hashable { case library, gallery, settings }
-
-private struct AppTabKey: EnvironmentKey {
-    static let defaultValue = AppTab.library
-}
-
-extension EnvironmentValues {
-    var activeAppTab: AppTab {
-        get { self[AppTabKey.self] }
-        set { self[AppTabKey.self] = newValue }
-    }
-}
-
-private struct LibraryHomeRequestKey: EnvironmentKey { static let defaultValue = 0 }
-private struct LibraryUpdatesRequestKey: EnvironmentKey { static let defaultValue = 0 }
-
-extension EnvironmentValues {
-    var libraryHomeRequest: Int {
-        get { self[LibraryHomeRequestKey.self] }
-        set { self[LibraryHomeRequestKey.self] = newValue }
-    }
-    var libraryUpdatesRequest: Int {
-        get { self[LibraryUpdatesRequestKey.self] }
-        set { self[LibraryUpdatesRequestKey.self] = newValue }
-    }
-}
-
 struct ContentView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-    @Environment(\.scenePhase) private var scenePhase
-    @State private var selectedTab = AppTab.library
-    @State private var libraryHomeRequest = 0
-    @State private var libraryUpdatesRequest = 0
     @AppStorage("hasCompletedOnboarding") private var hasCompletedOnboarding = false
+    @State private var router = AppRouter()
     @State private var onboarding = false
-    @Bindable private var imports = ImportActivity.shared
-    @Bindable private var optimizations = OptimizationCenter.shared
-    @Bindable private var notifications = WorkNotifications.shared
-    @State private var optimizationNotificationError = false
-    @Bindable private var linkInbox = PackLinkInbox.shared
+    private var notifications: WorkNotifications { .shared }
+
     var body: some View {
-        navigation
-        // Keep iPad navigation at the bottom while retaining each screen's actual size class.
+        TabView(selection: tabSelection) {
+            Tab("내 스티커", systemImage: "square.stack", value: AppTab.library) { tab { LibraryView() } }
+            Tab("갤러리", systemImage: "sparkles.rectangle.stack", value: AppTab.gallery) { tab { GalleryView() } }
+            Tab("설정", systemImage: "gearshape", value: AppTab.settings) { tab { SettingsView() } }
+        }
+        .tabViewBottomAccessory(isEnabled: BackgroundWork.shared.hasWork) { WorkAccessory() }
+        // Keeps the tab bar at the bottom on iPad and Mac. Each tab gets the real size class back.
         .environment(\.horizontalSizeClass, .compact)
-        .environment(\.activeAppTab, selectedTab)
+        .environment(router)
+        .sheet(item: $router.sheet) { sheet in
+            switch sheet {
+            case .importing(let model): ImportView(model: model).environment(router)
+            case .updates(let request): PackUpdatesView(request: request).environment(router)
+            case .optimization(let session): OptimizationView(session: session).environment(router)
+            }
+        }
+        .sheet(isPresented: $onboarding) { OnboardingView { hasCompletedOnboarding = true } }
+        .alert("문제가 생겼어요", isPresented: Binding(get: { router.problem != nil }, set: { if !$0 { router.problem = nil } }),
+               presenting: router.problem) { _ in Button("확인", role: .cancel) {} } message: { Text($0) }
+        .fileImporter(isPresented: $router.choosesLinkFile, allowedContentTypes: [.stickerBridgeLinks, .plainText]) { result in
+            if case .success(let url) = result { Task { await router.openLinkFile(url) } }
+        }
+        .onOpenURL { url in Task { await router.openLinkFile(url) } }
+        // Every open window follows, including one that did not show the final button.
+        .onChange(of: hasCompletedOnboarding, initial: true) { onboarding = !hasCompletedOnboarding }
+        .task(id: notifications.opened) { await openNotification() }
+        .modifier(LibrarySync())
         #if targetEnvironment(macCatalyst)
-        .onReceive(NotificationCenter.default.publisher(for: .macOpenManagement)) { _ in selectedTab = .settings }
+        .focusedSceneValue(\.appRouter, router)
+        .onReceive(NotificationCenter.default.publisher(for: .macOpenManagement)) { _ in router.tab = .settings }
         .onAppear {
             guard MacDesktopCoordinator.shared.managementPending else { return }
             MacDesktopCoordinator.shared.managementPending = false
-            selectedTab = .settings
+            router.tab = .settings
+        }
+        .task(id: hasCompletedOnboarding) {
+            if hasCompletedOnboarding, !LibraryActivity.shared.isBusy { await ImportModel.resumeInterrupted() }
         }
         #endif
-        .environment(\.libraryHomeRequest, libraryHomeRequest)
-        .environment(\.libraryUpdatesRequest, libraryUpdatesRequest)
-        .sheet(item: $imports.presentedImport) { session in
-            ImportView(model: session)
+    }
+
+    private func tab(@ViewBuilder _ content: () -> some View) -> some View {
+        content().environment(\.horizontalSizeClass, horizontalSizeClass)
+    }
+
+    private var tabSelection: Binding<AppTab> {
+        Binding(get: { router.tab }, set: { tab in
+            if tab == .library, router.tab == .library { router.openLibraryHome() } else { router.tab = tab }
+        })
+    }
+
+    private func openNotification() async {
+        guard notifications.opened != nil else { return }
+        // Our own sheet can be replaced. Onboarding, an alert or a share sheet has to close first.
+        while onboarding || UIApplication.shared.applicationState != .active || (router.sheet == nil && Self.isPresenting) {
+            do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
         }
-        .sheet(item: $optimizations.presented) { OptimizationView(model: $0) }
-        .alert("스티커 용량을 줄여볼까요?", isPresented: Binding(
-            get: { imports.optimizationSuggestion != nil && imports.visibleImportIDs.isEmpty },
-            set: { if !$0 { imports.optimizationSuggestion = nil } }
-        )) {
-            Button("용량 최적화") {
-                if let request = imports.optimizationSuggestion { optimizations.presented = optimizations.session(for: request) }
-                imports.optimizationSuggestion = nil
-            }
-            Button("나중에", role: .cancel) { imports.optimizationSuggestion = nil }
-        } message: { Text("이번에 받은 스티커만 용량을 최적화해 바로 적용해요. 기존 스티커는 유지해요.") }
-        .sheet(item: $linkInbox.received) { ReceivedPackLinksView(received: $0) }
-        .fileImporter(isPresented: $linkInbox.showFileImporter, allowedContentTypes: [UTType(filenameExtension: "stickerlinks") ?? .plainText, .plainText]) { result in
-            switch result {
-            case .success(let url): Task { await linkInbox.open(url) }
-            case .failure(let error): linkInbox.error = error.localizedDescription
-            }
+        guard let destination = notifications.opened else { return }
+        notifications.opened = nil
+        switch destination {
+        case .updates:
+            router.openLibraryHome()
+            router.sheet = .updates(PackUpdatesRequest())
+        case .optimization(let id):
+            if let session = OptimizationCenter.shared.current, session.id.uuidString == id { router.sheet = .optimization(session) }
+            else { router.problem = "지난 최적화 결과를 더는 볼 수 없어요. 팩의 현재 용량은 팩 화면에서 볼 수 있어요." }
         }
-        .onOpenURL { url in Task { await linkInbox.open(url) } }
-        .alert("링크 목록 파일 가져오기", isPresented: Binding(get: { linkInbox.error != nil }, set: { if !$0 { linkInbox.error = nil } })) {
-            Button("확인", role: .cancel) { linkInbox.error = nil }
-        } message: { Text(linkInbox.error ?? "") }
-        .sheet(isPresented: $onboarding) {
-            OnboardingView {
-                hasCompletedOnboarding = true
-                onboarding = false
-            }
-            .interactiveDismissDisabled()
-        }
-        .alert("최적화 결과를 열 수 없어요", isPresented: $optimizationNotificationError) {
-            Button("확인", role: .cancel) {}
-        } message: {
-            Text("앱 종료 후 이전 작업 결과를 열 수 없어요. 설치된 팩에서 현재 상태를 확인해 주세요.")
-        }
-        .task(id: notifications.pendingOptimization?.id) {
-            guard let destination = notifications.pendingOptimization else { return }
-            // Wait for an active window and any unrelated sheet/alert to close.
-            while !Task.isCancelled {
-                let window = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-                    .filter { $0.activationState == .foregroundActive }
-                    .flatMap(\.windows).first(where: \.isKeyWindow)
-                let presentingTarget = optimizations.presented?.id.uuidString == destination.sessionID
-                if let window, UIApplication.shared.applicationState == .active,
-                   !onboarding, imports.presentedImport == nil, linkInbox.received == nil,
-                   (window.rootViewController?.presentedViewController == nil || presentingTarget) {
-                    break
+    }
+}
+
+extension ContentView {
+    private static var isPresenting: Bool {
+        UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow?.rootViewController?.presentedViewController }.isEmpty == false
+    }
+}
+
+/// Runs only in builds signed for CloudKit.
+private struct LibrarySync: ViewModifier {
+    @Environment(\.scenePhase) private var scenePhase
+    func body(content: Content) -> some View {
+        if LibraryChangeJournal.cloudKitConfigured {
+            content
+                .task(id: scenePhase) {
+                    guard scenePhase == .active else { return }
+                    // Foreground refresh also covers systems where CloudKit pushes are unavailable.
+                    while !Task.isCancelled {
+                        await LibrarySyncService.shared.synchronize()
+                        SyncDownloadCoordinator.shared.reconcile()
+                        do { try await Task.sleep(for: .seconds(60)) } catch { return }
+                    }
                 }
-                do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
-            }
-            guard !Task.isCancelled else { return }
-            guard let session = optimizations.current, session.id.uuidString == destination.sessionID else {
-                notifications.pendingOptimization = nil
-                optimizationNotificationError = true
-                return
-            }
-            guard !Task.isCancelled, notifications.pendingOptimization?.id == destination.id else { return }
-            notifications.pendingOptimization = nil
-            optimizations.presented = session
-        }
-        .task { onboarding = !hasCompletedOnboarding }
-        .task(id: notifications.pendingPackUpdates) {
-            guard notifications.pendingPackUpdates else { return }
-            while !Task.isCancelled {
-                let window = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-                    .filter { $0.activationState == .foregroundActive }.flatMap(\.windows).first(where: \.isKeyWindow)
-                if let window, UIApplication.shared.applicationState == .active, !onboarding,
-                   window.rootViewController?.presentedViewController == nil { break }
-                do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
-            }
-            guard !Task.isCancelled else { return }
-            selectedTab = .library
-            libraryHomeRequest += 1
-            libraryUpdatesRequest += 1
-            notifications.pendingPackUpdates = false
-        }
-        .task(id: scenePhase) {
-            guard scenePhase == .active else { return }
-            await LibrarySyncService.shared.synchronize()
-            SyncDownloadCoordinator.shared.reconcile(retryFailures: true)
-            await resumeMacImportIfNeeded()
-            // Foreground refresh also covers systems where CloudKit pushes are unavailable.
-            while !Task.isCancelled {
-                do { try await Task.sleep(for: .seconds(60)) } catch { return }
-                await LibrarySyncService.shared.synchronize()
-                SyncDownloadCoordinator.shared.reconcile()
-            }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: LibraryChangeJournal.notification).receive(on: RunLoop.main)) { _ in
-            Task { await LibrarySyncService.shared.synchronize() }
-        }
-        .onChange(of: LibrarySyncService.shared.changeID) { _, _ in SyncDownloadCoordinator.shared.reconcile() }
-        .onChange(of: hasCompletedOnboarding) { _, complete in 
-            // Every open window follows, including one that did not show the final button.
-            onboarding = !complete
-            if complete { Task { await resumeMacImportIfNeeded() } }
-        }
-    }
-    private var navigation: some View {
-        TabView(selection: $selectedTab) {
-            Tab("내 스티커 팩", systemImage: "square.stack", value: AppTab.library) {
-                LibraryView().environment(\.horizontalSizeClass, horizontalSizeClass)
-                    .background { TabReselectionObserver { libraryHomeRequest += 1 } }
-            }
-            Tab("갤러리", systemImage: "square.grid.2x2", value: AppTab.gallery) {
-                GalleryView().environment(\.horizontalSizeClass, horizontalSizeClass)
-            }
-            Tab("설정", systemImage: "keyboard", value: AppTab.settings) {
-                SettingsView().environment(\.horizontalSizeClass, horizontalSizeClass)
-            }
-        }
-    }
-    private func resumeMacImportIfNeeded() async {
-        #if targetEnvironment(macCatalyst)
-        guard hasCompletedOnboarding, imports.count == 0, imports.current == nil, let writer = LibraryWriter.shared else { return }
-        let model = ImportModel(writer: writer)
-        _ = await model.resumePendingDownload()
-        #endif
+                .task {
+                    for await _ in NotificationCenter.default.notifications(named: LibraryChangeJournal.notification).map({ _ in () }) {
+                        await LibrarySyncService.shared.synchronize()
+                    }
+                }
+                .onChange(of: LibrarySyncService.shared.changeID) { SyncDownloadCoordinator.shared.reconcile() }
+        } else { content }
     }
 }
 

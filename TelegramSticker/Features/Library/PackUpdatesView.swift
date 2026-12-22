@@ -2,119 +2,115 @@ import SwiftUI
 
 struct PackUpdatesRequest: Identifiable {
     let id = UUID()
+    /// Nil means every installed pack.
     var packIDs: Set<String>? = nil
     var checkOnOpen = false
 }
 
 struct PackUpdatesView: View {
     let request: PackUpdatesRequest
-    var onCheckCompleted: () -> Void = {}
+    @Environment(\.dismiss) private var dismiss
+    @Environment(AppRouter.self) private var router
     @State private var packs: [PackManifestV1] = []
     @State private var client: WorkerClient?
-    @State private var applying: ImportModel?
-    @State private var error: String?
     @State private var loaded = false
     @State private var reloadGeneration = 0
-    @Environment(\.dismiss) private var dismiss
     private var service: PackUpdateService { .shared }
+    private var activity: LibraryActivity { .shared }
     private var updates: [PackUpdateEntry] { packs.compactMap { service.entries[$0.id] }.filter { $0.difference.hasChanges } }
-    private var failedPacks: [PackManifestV1] { packs.filter { service.errors[$0.id] != nil } }
-    private var busy: Bool { service.isChecking || ImportActivity.shared.count > 0 }
+    private var failed: [PackManifestV1] { packs.filter { service.errors[$0.id] != nil } }
+    private var ready: [PackUpdateEntry] { updates.filter { service.errors[$0.id] == nil } }
+    private var busy: Bool { service.isChecking || activity.isBusy }
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 20) {
-                    if service.isChecking { ProgressView(service.status ?? "업데이트 확인 중") }
-                    if let error { Text(error).foregroundStyle(.red) }
-                    if updates.isEmpty, loaded, !service.isChecking {
-                        Text(failedPacks.isEmpty ? "업데이트할 내용이 없어요." : "일부 팩을 확인하지 못했어요.")
-                            .font(.subheadline).foregroundStyle(.secondary)
-                    }
-                    ForEach(updates) { entry in
-                        packCard(entry)
-                    }
-                    if !failedPacks.isEmpty {
-                        DisclosureGroup("조회 실패 \(failedPacks.count)팩") {
-                            ForEach(failedPacks) { pack in
-                                Text("\(pack.title) · \(service.errors[pack.id] ?? "")")
-                                    .font(.caption).foregroundStyle(.red)
-                            }
-                            Button("다시 확인") { Task { await service.check(packs: failedPacks) } }.disabled(busy)
-                        }
-                    }
-                }.appMotion(updates.map(\.id) + failedPacks.map(\.id) + [error ?? "", "\(service.isChecking)", "\(loaded)"])
-                    .padding().frame(maxWidth: 640).frame(maxWidth: .infinity)
+                LazyVStack(spacing: 16) {
+                    ForEach(updates) { card($0) }
+                    if !failed.isEmpty { failures }
+                }
+                .padding(16)
+                .frame(maxWidth: 640).frame(maxWidth: .infinity)
+                .appMotion(updates.map(\.id) + failed.map(\.id))
             }
+            .overlay { if updates.isEmpty, failed.isEmpty { placeholder } }
             .background(Color(uiColor: .systemGroupedBackground))
-            .navigationTitle("스티커 팩 업데이트")
+            .safeAreaBar(edge: .bottom) {
+                if updates.count > 1 {
+                    Button { router.applyUpdates(ready) } label: { Text("\(ready.count)개 모두 업데이트").frame(maxWidth: .infinity) }
+                        .appButton(.primary).controlSize(.large)
+                        .disabled(busy || ready.isEmpty)
+                        .padding(.horizontal, 20).padding(.vertical, 12).frame(maxWidth: 560)
+                }
+            }
+            .navigationTitle("팩 업데이트")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                AppModalCloseToolbar { dismiss() }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("모두 업데이트") { apply(updates) }
-                        .appGlassButton(prominent: true, tint: .blue)
-                        .disabled(updates.isEmpty || busy || updates.contains { service.errors[$0.id] != nil })
-                }
-            }
+            .toolbar { SheetCloseButton { dismiss() } }
             .refreshable { await service.check(packs: packs) }
-            .sheet(item: $applying, onDismiss: { Task { await reload() } }) { ImportView(model: $0) }
-            .onChange(of: ImportActivity.shared.libraryChangeID) { _, _ in Task { await reload() } }
-            .task {
-                do { if let configuration = try ImportSettings.load() { client = WorkerClient(configuration: configuration) } }
-                catch { self.error = error.localizedDescription }
-                await reload()
-                if request.checkOnOpen {
-                    await service.check(packs: packs)
-                    // The check outlives this screen. After it closes, the user may
-                    // already have started a new selection behind it.
-                    guard !Task.isCancelled else { return }
-                    onCheckCompleted()
-                }
-            }
-            .onDisappear { GalleryPreviewState.shared.cancelLoading() }
-        }.appModalBackground()
+        }
+        .appSheetBackground()
         .workNotificationScreen("packUpdates")
+        .onChange(of: activity.libraryChangeID) { Task { await reload() } }
+        .task {
+            client = .standard()
+            await reload()
+            if request.checkOnOpen { await service.check(packs: packs) }
+        }
     }
 
-    private func packCard(_ entry: PackUpdateEntry) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .firstTextBaseline, spacing: 12) {
-                Text(entry.installed.title).font(.title3.bold()).frame(maxWidth: .infinity, alignment: .leading)
-                Button("업데이트") { apply([entry]) }
-                    .appGlassButton(prominent: true, tint: .blue)
+    @ViewBuilder private var placeholder: some View {
+        if service.isChecking || !loaded {
+            ProgressView(service.status ?? "업데이트를 확인하고 있어요")
+        } else {
+            ContentUnavailableView("모두 최신이에요", systemImage: "checkmark.circle",
+                                   description: Text("텔레그램에서 팩이 바뀌면 여기에 나타나요."))
+        }
+    }
+
+    private func card(_ entry: PackUpdateEntry) -> some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(entry.installed.title).font(.headline)
+                    Text(service.errors[entry.id] ?? entry.difference.summary).font(.subheadline)
+                        .foregroundStyle(service.errors[entry.id] == nil ? Color.secondary : Color.red)
+                }
+                Spacer(minLength: 0)
+                Button("업데이트") { router.applyUpdates([entry]) }
+                    .appButton(updates.count > 1 ? .secondary : .primary).controlSize(.small)
                     .disabled(busy || service.errors[entry.id] != nil)
-            }
-            if let failure = service.errors[entry.id] {
-                Text("조회 실패 · " + failure).font(.caption).foregroundStyle(.red)
             }
             PackUpdateChangesView(entry: entry, client: client)
         }
-        .padding().frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .padding(16)
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: .rect(cornerRadius: 22))
+    }
+
+    private var failures: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("확인하지 못한 팩 \(failed.count)개").font(.headline)
+                Spacer(minLength: 0)
+                Button("다시 확인") { Task { await service.check(packs: failed) } }.appButton().controlSize(.small).disabled(busy)
+            }
+            ForEach(failed) { pack in
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(pack.title).font(.subheadline.weight(.semibold))
+                    Text(service.errors[pack.id] ?? "").font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .padding(16)
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: .rect(cornerRadius: 22))
     }
 
     private func reload() async {
         reloadGeneration += 1
         let generation = reloadGeneration
         defer { loaded = true }
-        do {
-            let all = try await LibrarySnapshotLoader.shared.loadShared().snapshot.packs
-            // Batch installs publish repeatedly; an older read must not win.
-            guard generation == reloadGeneration else { return }
-            error = nil
-            packs = all.filter { $0.telegramName != nil && (request.packIDs == nil || request.packIDs!.contains($0.id)) }
-            await service.restore(packs: all)
-        } catch { self.error = error.localizedDescription }
-    }
-
-    private func apply(_ entries: [PackUpdateEntry]) {
-        Task {
-            guard let writer = LibraryWriter.shared else { error = LibraryError.unavailable.localizedDescription; return }
-            error = nil
-            let started = await ImportModel.beginUpdates(entries, writer: writer)
-            if let started { applying = started }
-            else if applying == nil { error = "업데이트를 시작하지 못했어요. 진행 중인 작업과 연결 상태를 확인해 주세요." }
-        }
+        // Batch installs publish repeatedly; an older read must not win.
+        guard let all = try? await LibrarySnapshotLoader.shared.loadShared().snapshot.packs, generation == reloadGeneration else { return }
+        packs = all.filter { $0.telegramName != nil && request.packIDs?.contains($0.id) != false }
+        await service.restore(packs: all)
     }
 }

@@ -1,7 +1,5 @@
-import SwiftUI
-import UIKit
-import UniformTypeIdentifiers
 import ImageIO
+import SwiftUI
 
 struct RemoteStickerPreview: View {
     let pack: String
@@ -13,20 +11,14 @@ struct RemoteStickerPreview: View {
     var paused = false
     @State private var image: UIImage?
     var body: some View {
-        VStack(spacing: 4) {
-            Group {
-                if let image { Image(uiImage: image).resizable().scaledToFit().transition(.opacity) }
-                else { Image(systemName: sticker.format == "static" ? "photo" : "play.square").foregroundStyle(.secondary) }
-            }.appMotion(image != nil).padding(6).frame(height: 64).frame(maxWidth: .infinity)
-                .background(Color(uiColor: .tertiarySystemFill).opacity(0.35), in: RoundedRectangle(cornerRadius: 10))
-                .overlay(alignment: .bottomTrailing) {
-                    if sticker.format != "static" {
-                        Text("GIF").font(.system(size: 8, weight: .semibold)).foregroundStyle(.secondary).padding(4)
-                    }
-                }
-            Text(sticker.emoji ?? "스티커").font(.caption2).lineLimit(1)
+        ZStack {
+            if let image { Image(uiImage: image).resizable().scaledToFit().clipShape(.rect(cornerRadius: 6)).transition(.opacity) }
+            else { RoundedRectangle(cornerRadius: 12).fill(Color(uiColor: .quaternarySystemFill)) }
         }
-        .accessibilityElement(children: .combine)
+        .appMotion(image != nil)
+        .aspectRatio(1, contentMode: .fit)
+        .accessibilityElement()
+        .accessibilityLabel(sticker.format == "static" ? sticker.emoji ?? "스티커" : "\(sticker.emoji ?? "스티커"), 움직이는 스티커")
         .task(id: sticker.id + (paused ? ".paused" : "")) {
             // Runs again whenever the lazy grid brings the cell back on screen.
             guard !paused, image == nil, sticker.hasThumbnail, let client else { return }
@@ -43,7 +35,7 @@ struct RemoteStickerPreview: View {
                           width > 0, height > 0, width <= 1024, height <= 1024 else { return nil }
                     return CGImageSourceCreateThumbnailAtIndex(source, 0, [
                         kCGImageSourceCreateThumbnailFromImageAlways: true,
-                        kCGImageSourceThumbnailMaxPixelSize: 160
+                        kCGImageSourceThumbnailMaxPixelSize: 256
                     ] as CFDictionary)
                 }.value
                 guard !Task.isCancelled else { return }

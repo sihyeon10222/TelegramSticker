@@ -13,7 +13,7 @@ struct SyncSettingsView: View {
                 Button("새 Apple 계정 연결") { confirmingAccount = true }
                     .confirmationDialog("현재 기기의 팩 목록을 새 Apple 계정과 합칠까요?", isPresented: $confirmingAccount, titleVisibility: .visible) {
                         Button("새 계정에 연결") { Task { await sync.confirmNewAccount(); SyncDownloadCoordinator.shared.reconcile(retryFailures: true) } }
-                    } message: { Text("이전 계정의 전송 대기 변경은 새 계정으로 보내지 않습니다.") }
+                    } message: { Text("이전 계정에서 아직 보내지 못한 변경은 새 계정으로 보내지 않아요.") }
             }
             Button {
                 Task { await sync.synchronize(); SyncDownloadCoordinator.shared.reconcile(retryFailures: true) }
@@ -21,7 +21,7 @@ struct SyncSettingsView: View {
                 HStack { Text("지금 동기화"); if sync.isSyncing { ProgressView() } }
             }.disabled(!sync.enabled || sync.isSyncing || !LibraryChangeJournal.cloudKitConfigured)
         } header: { Text("iCloud") } footer: {
-            Text("같은 Apple 계정의 팩 목록·순서·팩 삭제를 동기화합니다. 스티커 파일과 화질은 기기별로 관리하며 앱이 실행될 때 다운로드합니다.")
+            Text("같은 Apple 계정의 기기끼리 팩 목록과 순서, 삭제를 맞춰요. 스티커 파일은 앱이 켜져 있을 때 기기마다 따로 받아요.")
         }
     }
     @State private var confirmingAccount = false

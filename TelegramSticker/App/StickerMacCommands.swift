@@ -1,7 +1,5 @@
 #if targetEnvironment(macCatalyst)
 import SwiftUI
-import UIKit
-import UniformTypeIdentifiers
 
 struct StickerCommandActions {
     var copy: (() -> Void)?
@@ -12,8 +10,13 @@ struct StickerGridZoomActions {
     var zoomOut: () -> Void
 }
 private struct StickerGridZoomKey: FocusedValueKey { typealias Value = StickerGridZoomActions }
+private struct AppRouterKey: FocusedValueKey { typealias Value = AppRouter }
 private struct StickerCommandsKey: FocusedValueKey { typealias Value = StickerCommandActions }
 extension FocusedValues {
+    var appRouter: AppRouter? {
+        get { self[AppRouterKey.self] }
+        set { self[AppRouterKey.self] = newValue }
+    }
     var stickerGridZoom: StickerGridZoomActions? {
         get { self[StickerGridZoomKey.self] }
         set { self[StickerGridZoomKey.self] = newValue }
@@ -27,6 +30,7 @@ extension FocusedValues {
 struct StickerMacCommands: Commands {
     @FocusedValue(\.stickerCommands) private var actions
     @FocusedValue(\.stickerGridZoom) private var gridZoom
+    @FocusedValue(\.appRouter) private var router
     var body: some Commands {
         CommandGroup(replacing: .appSettings) {
             Button("설정…") { MacDesktopCoordinator.shared.showManagement() }
@@ -62,7 +66,7 @@ struct StickerMacCommands: Commands {
                 .disabled(gridZoom == nil)
         }
         CommandGroup(after: .newItem) {
-            Button("링크 목록 파일 열기…") { PackLinkInbox.shared.showFileImporter = true }.keyboardShortcut("o")
+            Button("링크 목록 파일 열기…") { router?.choosesLinkFile = true }.keyboardShortcut("o").disabled(router == nil)
         }
     }
 }

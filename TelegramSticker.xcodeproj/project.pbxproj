@@ -119,11 +119,6 @@
 			path = StickerKeyboard;
 			sourceTree = "<group>";
 		};
-		BA1000010000000000000001 /* StickerSamples */ = {
-			isa = PBXFileSystemSynchronizedRootGroup;
-			path = StickerSamples;
-			sourceTree = "<group>";
-		};
 		BA1000010000000000000002 /* Shared */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			path = Shared;
@@ -175,7 +170,6 @@
 				BC3000030000000000000001 /* Keyboard test sources */,
 				1C6F083C3078037600577D61 /* TelegramStickerUITests */,
 				1C6F084F307803AA00577D61 /* StickerKeyboard */,
-				BA1000010000000000000001 /* StickerSamples */,
 				BA1000010000000000000002 /* Shared */,
 				1C6F08233078037500577D61 /* Products */,
 				DD5000000000000000000004 /* MacDesktop */,
@@ -228,7 +222,6 @@
 			);
 			fileSystemSynchronizedGroups = (
 				1C6F08243078037500577D61 /* TelegramSticker */,
-				BA1000010000000000000001 /* StickerSamples */,
 				BA1000010000000000000002 /* Shared */,
 			);
 			name = TelegramSticker;
@@ -294,7 +287,6 @@
 			);
 			fileSystemSynchronizedGroups = (
 				1C6F084F307803AA00577D61 /* StickerKeyboard */,
-				BA1000010000000000000001 /* StickerSamples */,
 				BA1000010000000000000002 /* Shared */,
 			);
 			name = StickerKeyboard;
@@ -490,7 +482,7 @@
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 14;
+				CURRENT_PROJECT_VERSION = 15;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				DEVELOPMENT_TEAM = RKQCX265PQ;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -512,7 +504,7 @@
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 27.0;
 				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
-				MARKETING_VERSION = 1.0.12;
+				MARKETING_VERSION = 1.1.0;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;
@@ -557,7 +549,7 @@
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 14;
+				CURRENT_PROJECT_VERSION = 15;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = RKQCX265PQ;
 				ENABLE_NS_ASSERTIONS = NO;
@@ -573,7 +565,7 @@
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 27.0;
 				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
-				MARKETING_VERSION = 1.0.12;
+				MARKETING_VERSION = 1.1.0;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
 				SDKROOT = iphoneos;
@@ -592,7 +584,6 @@
 				CODE_SIGN_ENTITLEMENTS = "$(STICKERBRIDGE_APP_ENTITLEMENTS)";
 				CODE_SIGN_STYLE = Automatic;
 				DERIVE_MACCATALYST_PRODUCT_BUNDLE_IDENTIFIER = NO;
-				DEVELOPMENT_TEAM = RKQCX265PQ;
 				ENABLE_APP_SANDBOX = YES;
 				ENABLE_OUTGOING_NETWORK_CONNECTIONS = YES;
 				ENABLE_PREVIEWS = YES;
@@ -601,7 +592,6 @@
 				INFOPLIST_KEY_CFBundleDisplayName = StickerBridge;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
 				"INFOPLIST_KEY_LSUIElement[sdk=macosx*]" = YES;
-				INFOPLIST_KEY_StickerBridgeCloudKitEnabled = "$(STICKERBRIDGE_CLOUDKIT_ENABLED)";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
@@ -642,16 +632,15 @@
 				CODE_SIGN_ENTITLEMENTS = "$(STICKERBRIDGE_APP_ENTITLEMENTS)";
 				CODE_SIGN_STYLE = Automatic;
 				DERIVE_MACCATALYST_PRODUCT_BUNDLE_IDENTIFIER = NO;
-				DEVELOPMENT_TEAM = RKQCX265PQ;
 				ENABLE_APP_SANDBOX = YES;
 				ENABLE_OUTGOING_NETWORK_CONNECTIONS = YES;
 				ENABLE_PREVIEWS = YES;
+				EXCLUDED_SOURCE_FILE_NAMES = "*/DebugSupport/*";
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "Configuration/App-Info.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = StickerBridge;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
 				"INFOPLIST_KEY_LSUIElement[sdk=macosx*]" = YES;
-				INFOPLIST_KEY_StickerBridgeCloudKitEnabled = "$(STICKERBRIDGE_CLOUDKIT_ENABLED)";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
@@ -688,9 +677,7 @@
 			buildSettings = {
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				CODE_SIGN_STYLE = Automatic;
-				DEVELOPMENT_TEAM = RKQCX265PQ;
 				GENERATE_INFOPLIST_FILE = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 27.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.sihyeon.TelegramStickerTests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				STRING_CATALOG_GENERATE_SYMBOLS = NO;
@@ -709,9 +696,7 @@
 			buildSettings = {
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				CODE_SIGN_STYLE = Automatic;
-				DEVELOPMENT_TEAM = RKQCX265PQ;
 				GENERATE_INFOPLIST_FILE = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 27.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.sihyeon.TelegramStickerTests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				STRING_CATALOG_GENERATE_SYMBOLS = NO;
@@ -729,7 +714,6 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
-				DEVELOPMENT_TEAM = RKQCX265PQ;
 				GENERATE_INFOPLIST_FILE = YES;
 				PRODUCT_BUNDLE_IDENTIFIER = com.sihyeon.TelegramStickerUITests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -747,7 +731,6 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
-				DEVELOPMENT_TEAM = RKQCX265PQ;
 				GENERATE_INFOPLIST_FILE = YES;
 				PRODUCT_BUNDLE_IDENTIFIER = com.sihyeon.TelegramStickerUITests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -766,7 +749,6 @@
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = Configuration/StickerKeyboard.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				DEVELOPMENT_TEAM = RKQCX265PQ;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = StickerKeyboard/Resources/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = StickerBridge;
@@ -793,7 +775,6 @@
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = Configuration/StickerKeyboard.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				DEVELOPMENT_TEAM = RKQCX265PQ;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = StickerKeyboard/Resources/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = StickerBridge;
@@ -820,7 +801,6 @@
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
 				DEAD_CODE_STRIPPING = YES;
-				DEVELOPMENT_TEAM = RKQCX265PQ;
 				ENABLE_APP_SANDBOX = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_NSPrincipalClass = StickerBridgeDesktopPlugin;
@@ -840,7 +820,6 @@
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
 				DEAD_CODE_STRIPPING = YES;
-				DEVELOPMENT_TEAM = RKQCX265PQ;
 				ENABLE_APP_SANDBOX = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_NSPrincipalClass = StickerBridgeDesktopPlugin;

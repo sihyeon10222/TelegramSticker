@@ -1,17 +1,17 @@
-import SwiftUI
-import UIKit
-import UniformTypeIdentifiers
+import Observation
 
+/// Keeps the last session so that a notification or a second window can open its result.
 @MainActor @Observable
 final class OptimizationCenter {
     static let shared = OptimizationCenter()
-    var current: OptimizationSession?
-    var presented: OptimizationSession?
-    func session(for request: OptimizationRequest) -> OptimizationSession {
-        if let current, current.running || current.request.id == request.id { return current }
+    private(set) var current: OptimizationSession?
+
+    func start(_ request: OptimizationRequest) -> OptimizationSession {
+        LibraryActivity.shared.optimizationSuggestion = nil
         let session = OptimizationSession(request: request)
         current = session
+        session.start()
         return session
     }
-    func presentCurrent() { presented = current }
+    func forget() { current = nil }
 }

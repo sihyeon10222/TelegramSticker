@@ -7,6 +7,7 @@ nonisolated struct StorageOptimizationResult: Sendable {
     var saved: Int64 = 0
     var optimizedPacks = 0
     var failures: [String] = []
+    var isTotalFailure: Bool { optimizedPacks == 0 && !failures.isEmpty }
 }
 
 nonisolated enum StickerStorageOptimizer {

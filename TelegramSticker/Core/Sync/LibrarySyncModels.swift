@@ -21,7 +21,7 @@ nonisolated struct SyncedPack: Codable, Equatable, Identifiable, Sendable {
     }
     var isValid: Bool {
         StickerLink.validName(telegramName) && telegramName == telegramName.lowercased()
-            && id == "telegram-" + telegramName && title.count <= 256
+            && id == StickerLink.libraryID(telegramName) && title.count <= 256
             && version.counter >= 0 && version.counter < Int64.max - 1 && version.deviceID.count <= 100
     }
 }

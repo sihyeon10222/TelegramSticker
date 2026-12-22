@@ -1,5 +1,4 @@
 import Foundation
-import Darwin
 import ImageIO
 import UniformTypeIdentifiers
 import CStickerVP9
@@ -212,8 +211,8 @@ actor WebMConverter {
                 guard width == video.width, height == video.height, decodedCount < sourceCount else { throw WebMConversionFailure.dimensionsOrFrameCount }
                 let frameIndex = decodedCount
                 decodedCount += 1
-                // Keep the first/last and uniformly sample at most 90 frames. Use
-                // original timestamps, preserving the full duration of older packs.
+                // Keep the first and last frame and sample evenly between them. Original
+                // timestamps preserve the duration.
                 let selectedIndex = count * (sourceCount - 1) / (frameCount - 1)
                 if frameIndex != selectedIndex { return }
                 guard count < frameCount else { throw WebMConversionFailure.dimensionsOrFrameCount }
@@ -250,12 +249,6 @@ actor WebMConverter {
         }
         completed = true
         return ConvertedAnimation(file: result, poster: poster, quality: sourceCount > frameCount || max(video.width, video.height) > quality.pixels ? quality.label : nil)
-    }
-
-    func diagnostics(_ data: Data) throws -> String {
-        let video = try StickerWebM.parse(data)
-        let count = try preflight(video, deadline: ProcessingCPUClock.seconds + 45)
-        return "packets=\(video.packets.count), visibleFrames=\(count), duration=\(video.duration), size=\(video.width)x\(video.height)"
     }
 
     private func preflight(_ video: StickerWebM, deadline: Double) throws -> Int {

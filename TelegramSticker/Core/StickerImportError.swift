@@ -1,7 +1,7 @@
 import Foundation
 
 nonisolated enum StickerImportError: Error, LocalizedError {
-    case invalidLink, invalidConfiguration, invalidResponse, unsupportedFormat, tooLarge, noStaticStickers
+    case invalidLink, invalidConfiguration, invalidResponse, unsupportedFormat, noStaticStickers
     case server(code: String, retryable: Bool, retryAfter: Int)
     case partial(completed: Int, total: Int)
     case network
@@ -12,13 +12,20 @@ nonisolated enum StickerImportError: Error, LocalizedError {
         guard case .server(let code, _, _) = self else { return false }
         return ["rate_limited", "upstream_rate_limited", "http_429"].contains(code)
     }
+    /// The pack is gone or can never be installed, so its link is not worth keeping.
+    var isPermanent: Bool {
+        switch self {
+        case .noStaticStickers: true
+        case .server(let code, _, _): code == "pack_unavailable"
+        default: false
+        }
+    }
     var errorDescription: String? {
         switch self {
         case .invalidLink: "https://t.me/addstickers/팩이름 형식의 공개 링크를 입력해 주세요."
         case .invalidConfiguration: "가져오기 서비스에 연결할 수 없어요. 잠시 후 다시 시도해 주세요."
         case .invalidResponse: "서버 응답을 읽을 수 없어요. 서버 버전과 팩 상태를 확인해 주세요."
         case .unsupportedFormat: "지원 범위 밖이거나 손상된 스티커예요. PNG·WebP, 벡터 TGS, 10초 이하 VP9 WebM을 지원해요."
-        case .tooLarge: "외부 서비스의 파일 한도 또는 안전한 디코딩 범위를 초과했어요."
         case .conversionTimeout: "애니메이션 처리 시간이 초과됐어요. 낮은 해상도로 다시 시도할 수 있어요."
         case .updateFailed: "업데이트 중 일부 항목을 준비하지 못했어요. 기존 팩을 유지했어요. 실패 항목을 확인해 주세요."
         case .refreshUnsupported: "서버가 새로 조회를 지원하지 않아요. 최신 버전의 서버가 필요해요."

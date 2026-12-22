@@ -37,7 +37,7 @@ final class GalleryCatalogStore {
         await task.value
     }
     private func apply(_ catalog: RemoteGallery) {
-        packs = catalog.packs.map { GalleryRecommendation(id: $0.name, title: $0.name, symbol: "face.smiling") }
+        packs = catalog.packs.map { GalleryRecommendation(id: $0.name) }
     }
     func refresh(client: WorkerClient, force: Bool = false) async {
         guard !refreshing, force || Date().timeIntervalSince(lastAttempt) >= 60 else { return }
@@ -54,7 +54,7 @@ final class GalleryCatalogStore {
             } catch { DownloadDiagnostics.shared.record("GALLERY_CATALOG_SAVE " + DownloadDiagnostics.errorDetails(error)) }
         } catch is CancellationError { lastAttempt = .distantPast }
         catch {
-            notice = "추천 목록을 갱신하지 못했어요. 저장된 목록을 표시해요."
+            notice = "추천 목록을 갱신하지 못했어요. 저장해 둔 목록을 보여드려요."
             DownloadDiagnostics.shared.record("GALLERY_CATALOG " + DownloadDiagnostics.errorDetails(error))
         }
     }

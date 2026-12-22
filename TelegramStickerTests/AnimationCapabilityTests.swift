@@ -20,7 +20,9 @@ struct AnimationCapabilityTests {
     }
 
     @Test func gifKeepsAdvancingWhileViewportScrollsAndSkipsHiddenPages() async throws {
-        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 200, height: 200))
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 200, height: 200)
         let controller = UIViewController()
         window.rootViewController = controller; window.isHidden = false
         defer { window.isHidden = true }

@@ -57,6 +57,18 @@ struct StorageOptimizationTests {
         #expect(try reader.snapshot().packs[1].revision == secondRevision)
     }
 
+    @Test func optimizationKeepsUnfinishedImports() async throws {
+        let (reader, writer) = try await fixture()
+        let root = reader.root.deletingLastPathComponent(), jobs = root.appendingPathComponent("jobs")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let draft = ImportDraftStore.file(in: jobs), prepared = jobs.appendingPathComponent("batch/pack/one.png")
+        try FileManager.default.createDirectory(at: prepared.deletingLastPathComponent(), withIntermediateDirectories: true)
+        for file in [draft, prepared] { try Data("kept".utf8).write(to: file) }
+        let result = try await ImportJobCache.shared.optimize(root: jobs, writer: writer)
+        #expect(result.optimizedPacks == 1 && result.failures.isEmpty)
+        #expect(FileManager.default.fileExists(atPath: draft.path) && FileManager.default.fileExists(atPath: prepared.path))
+    }
+
     @Test func gifResamplingPreservesTimelineAndLoop() async throws {
         let bundle = Bundle(for: FixtureURLProtocol.self)
         let input = try #require(bundle.url(forResource: "moving-circle", withExtension: "tgs") ?? bundle.url(forResource: "moving-circle", withExtension: "tgs", subdirectory: "Fixtures"))

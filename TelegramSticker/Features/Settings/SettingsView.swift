@@ -1,43 +1,42 @@
 import SwiftUI
-import UIKit
-import UniformTypeIdentifiers
 
 struct SettingsView: View {
+    @State private var usage = StorageUsage()
+    private var activity: LibraryActivity { .shared }
+
     var body: some View {
         NavigationStack {
             Form {
-                #if !targetEnvironment(macCatalyst)
-                Section("키보드") {
-                    KeyboardSetupAction(kind: .add)
-                    KeyboardSetupAction(kind: .fullAccess)
-                }
-                #endif
                 #if targetEnvironment(macCatalyst)
                 MacDesktopSettings()
+                #else
+                KeyboardSettingsSection()
                 #endif
-                SyncSettingsView()
-                Section("저장 공간") { StorageSettingsView() }
-                Section("앱 초기화") { AppResetButton() }
-                Section("진단") { NavigationLink("다운로드 로그") { DownloadLogsView() } }
+                // Only builds signed for CloudKit can sync; a permanently disabled switch explains nothing.
+                if LibraryChangeJournal.cloudKitConfigured { SyncSettingsView() }
+                StorageSettingsView(usage: usage)
                 Section("앱 정보") {
-                    LabeledContent("앱 버전", value: appVersion)
+                    LabeledContent("앱 버전", value: info("CFBundleShortVersionString"))
                         .accessibilityIdentifier("settingsAppVersion")
-                    LabeledContent("빌드 번호", value: appBuild)
+                    LabeledContent("빌드 번호", value: info("CFBundleVersion"))
                         .accessibilityIdentifier("settingsAppBuild")
+                    NavigationLink("다운로드 기록") { DownloadLogsView() }
+                    NavigationLink("오픈소스 라이선스") { LicensesView() }
                 }
+                Section { AppResetButton() }
             }
-            .safeAreaInset(edge: .bottom, spacing: 0) { CurrentWorkBanner() }
-            .contentMargins(.bottom, 12, for: .scrollContent)
-            .scrollDismissesKeyboard(.interactively)
             .navigationTitle("설정")
+            // Measuring walks every installed file. Repeat it only while work changes the sizes.
+            .task(id: "\(activity.libraryChangeID)-\(activity.isBusy)") {
+                repeat {
+                    if let measured = await StorageUsage.measure(jobs: ImportJobCache.defaultRoot), !Task.isCancelled { usage = measured }
+                    do { try await Task.sleep(for: .seconds(5)) } catch { return }
+                } while activity.isBusy
+            }
         }
     }
 
-    private var appVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—"
-    }
-
-    private var appBuild: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "—"
+    private func info(_ key: String) -> String {
+        Bundle.main.object(forInfoDictionaryKey: key) as? String ?? "—"
     }
 }

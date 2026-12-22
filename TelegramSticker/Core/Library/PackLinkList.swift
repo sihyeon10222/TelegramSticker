@@ -12,7 +12,7 @@ nonisolated enum PackLinkList {
             guard let name = pack.telegramName, StickerLink.validName(name) else { return nil }
             let normalized = name.lowercased()
             guard seen.insert(normalized).inserted else { return nil }
-            return "https://t.me/addstickers/" + normalized
+            return StickerLink.address(normalized)
         }
     }
     static func split(_ text: String) -> [String] {
@@ -26,7 +26,7 @@ nonisolated enum PackLinkList {
         var seen = Set<String>()
         let result = try split(text.trimmingCharacters(in: CharacterSet(charactersIn: "\u{feff}"))).compactMap { value -> String? in
             let name = try StickerLink.parse(value)
-            return seen.insert(name).inserted ? "https://t.me/addstickers/" + name : nil
+            return seen.insert(name).inserted ? StickerLink.address(name) : nil
         }
         guard !result.isEmpty else { throw StickerImportError.invalidLink }
         return result

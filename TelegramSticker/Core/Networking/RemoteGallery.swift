@@ -1,5 +1,4 @@
 import Foundation
-import Observation
 import CryptoKit
 
 nonisolated struct RemoteGallery: Codable, Sendable {
@@ -13,6 +12,6 @@ nonisolated struct RemoteGallery: Codable, Sendable {
         guard schemaVersion == 1, packs.count <= 200, revision == hash,
               Set(packs.map(\.name)).count == packs.count,
               packs.allSatisfy({ StickerLink.validName($0.name) && $0.name == $0.name.lowercased() &&
-                  $0.link == "https://t.me/addstickers/" + $0.name }) else { throw StickerImportError.invalidResponse }
+                  $0.link == StickerLink.address($0.name) }) else { throw StickerImportError.invalidResponse }
     }
 }

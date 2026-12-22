@@ -9,6 +9,10 @@ nonisolated final class ImportPreviewFixture: URLProtocol, @unchecked Sendable {
         return WorkerClient(configuration: try WorkerConfiguration(address: "https://ui-fixture.invalid",
             accessKey: "local-ui-fixture-access-key"), session: URLSession(configuration: session))
     }
+    @MainActor static func prepareLibraryIfRequested(model: LibraryModel) async {
+        guard ProcessInfo.processInfo.arguments.contains("--keyboard-ui-fixture"), let writer = model.writer else { return }
+        do { try await prepareKeyboardLibrary(writer: writer) } catch { model.message = error.localizedDescription }
+    }
     /// Self-authored packs for keyboard interaction tests; no sample-creation UI in the app.
     static func prepareKeyboardLibrary(writer: LibraryWriter) async throws {
         let temporary = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

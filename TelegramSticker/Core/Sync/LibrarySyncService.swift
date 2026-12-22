@@ -58,7 +58,7 @@ final class LibrarySyncService: CKSyncEngineDelegate {
             try await writer.recoverChangeJournal()
             let events = try LibraryChangeJournal.changes(account: account, includeUnassigned: true)
             do {
-                let snapshot = try await Task.detached { try LibraryReader.shared().snapshot(resolvingFiles: false) }.value
+                let snapshot = try await Task.detached { try LibraryReader.shared().snapshot() }.value
                 try ensureCurrent(expected)
                 for pack in snapshot.packs where store.packs[pack.id] == nil {
                     guard let name = pack.telegramName, StickerLink.validName(name) else { continue }
@@ -184,15 +184,13 @@ final class LibrarySyncService: CKSyncEngineDelegate {
         store.clock = max(store.clock, version.counter)
         switch change.kind {
         case .install:
-            guard let id = change.packID, let name = change.telegramName, StickerLink.validName(name), id == "telegram-" + name else { return }
+            guard let id = change.packID, let name = change.telegramName, StickerLink.validName(name), id == StickerLink.libraryID(name) else { return }
             let value = SyncedPack(id: id, telegramName: name, title: change.title ?? name, deleted: false, version: version)
             if let old = store.packs[id], !value.supersedes(old) { return }
             store.packs[id] = value
             store.pending.insert(id)
         case .delete:
-            guard let id = change.packID, id.hasPrefix("telegram-") else { return }
-            let name = String(id.dropFirst("telegram-".count))
-            guard StickerLink.validName(name) else { return }
+            guard let id = change.packID, let name = StickerLink.packName(libraryID: id), StickerLink.validName(name) else { return }
             let value = SyncedPack(id: id, telegramName: name, title: store.packs[id]?.title ?? name, deleted: true, version: version)
             if let old = store.packs[id], !value.supersedes(old) { return }
             store.packs[id] = value

@@ -1,20 +1,14 @@
-import BackgroundTasks
-import UIKit
 import Foundation
-import OSLog
-import UserNotifications
-import Observation
 import SwiftUI
+import UIKit
+import UserNotifications
 
 @MainActor @Observable
 final class WorkNotifications: NSObject, UNUserNotificationCenterDelegate {
     static let shared = WorkNotifications()
-    struct OptimizationDestination: Equatable {
-        let id = UUID()
-        let sessionID: String
-    }
-    var pendingOptimization: OptimizationDestination?
-    var pendingPackUpdates = false
+    enum Destination: Equatable { case updates, optimization(sessionID: String) }
+    /// A notification the user tapped. The window that handles it clears it.
+    var opened: Destination?
     private override init() {
         super.init()
         UNUserNotificationCenter.current().delegate = self
@@ -84,10 +78,8 @@ final class WorkNotifications: NSObject, UNUserNotificationCenterDelegate {
         // UIKit performs snapshot/state restoration from this completion callback.
         // The async delegate bridge can invoke it on a cooperative worker thread.
         Task { @MainActor in
-            if isDefaultAction, let session {
-                pendingOptimization = OptimizationDestination(sessionID: session)
-            }
-            if isDefaultAction, opensPackUpdates { pendingPackUpdates = true }
+            if isDefaultAction, let session { opened = .optimization(sessionID: session) }
+            else if isDefaultAction, opensPackUpdates { opened = .updates }
             completionHandler()
         }
     }

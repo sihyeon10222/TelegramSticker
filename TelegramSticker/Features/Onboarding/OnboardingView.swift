@@ -1,99 +1,80 @@
 import SwiftUI
-import UIKit
 
 struct OnboardingView: View {
     let finish: () -> Void
 
-    private var isPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
-
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 28) {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text(title)
-                            .font(.largeTitle.bold())
+                VStack(alignment: .leading, spacing: 32) {
+                    VStack(spacing: 16) {
+                        Image("BrandSticker").resizable().scaledToFit()
+                            .frame(width: 112, height: 112)
+                            .shadow(color: .black.opacity(0.18), radius: 10, y: 5)
+                            .accessibilityHidden(true)
+                        Text("텔레그램 스티커를\n어느 채팅에서나")
+                            .font(.largeTitle.bold()).multilineTextAlignment(.center)
                             .accessibilityAddTraits(.isHeader)
-                        Text("마음에 드는 텔레그램 스티커를 다른 채팅에서도.")
-                            .foregroundStyle(.secondary)
                     }
-                    VStack(alignment: .leading, spacing: 24) {
-                        step("1", title: "스티커 팩 추가", detail: "갤러리에서 고르거나, 텔레그램 팩 링크를 가져오세요.")
+                    .frame(maxWidth: .infinity)
+                    VStack(alignment: .leading, spacing: 20) {
+                        NumberedStep(number: 1, title: "스티커 팩 받기", detail: "갤러리에서 고르거나 텔레그램 팩 링크를 붙여넣으세요.")
                         #if targetEnvironment(macCatalyst)
-                        step("2", title: "어디서든 열고 복사", detail: "메뉴 막대 아이콘이나 \(shortcut)로 열고 스티커를 클릭하세요.")
-                        step("3", title: "채팅에 붙여넣기", detail: "보낼 채팅창에서 ⌘V를 누르세요.")
+                        NumberedStep(number: 2, title: "눌러서 복사", detail: "메뉴 막대 아이콘이나 \(shortcut)로 팝업을 열고 스티커를 클릭하세요.")
+                        NumberedStep(number: 3, title: "채팅에 붙여넣기", detail: "보낼 채팅창에서 ⌘V를 누르세요.")
                         #else
-                        step("2", title: "탭해서 복사", detail: isPad
-                             ? "앱에서 스티커를 탭하세요. 채팅 앱을 나란히 열어두면 더 편해요."
-                             : "앱에서 원하는 스티커를 탭하세요.")
-                        step("3", title: "채팅에 붙여넣기", detail: "채팅 입력칸을 길게 누르고 ‘붙여넣기’를 선택하세요.")
+                        NumberedStep(number: 2, title: "눌러서 복사", detail: "보내고 싶은 스티커를 누르면 바로 복사돼요.")
+                        NumberedStep(number: 3, title: "채팅에 붙여넣기", detail: "입력칸을 길게 누르고 ‘붙여넣기’를 선택하세요. 이미지 붙여넣기를 지원하는 앱이면 돼요.")
                         #endif
                     }
                     #if targetEnvironment(macCatalyst)
-                    Text("로그인 시 실행과 메뉴 막대 표시가 기본으로 켜져 있어요. 설정에서 바꿀 수 있어요.")
+                    Text("로그인할 때 자동으로 실행되고 메뉴 막대에 표시돼요. 설정에서 바꿀 수 있어요.")
                         .font(.footnote).foregroundStyle(.secondary)
                     #else
-                    VStack(alignment: .leading, spacing: 16) {
-                        Text("채팅 중에는 스티커 키보드로")
-                            .font(.headline)
-                            .foregroundStyle(.tint)
-                            .accessibilityAddTraits(.isHeader)
-                        Text("키보드를 추가하고 전체 접근을 허용한 뒤, 채팅에서 지구본을 길게 눌러 StickerBridge를 선택하세요.")
-                            .font(.subheadline).foregroundStyle(.secondary)
-                        KeyboardSetupAction(kind: .add)
-                        KeyboardSetupAction(kind: .fullAccess)
+                    NavigationLink { keyboardGuide } label: {
+                        HStack(spacing: 14) {
+                            Image(systemName: "keyboard").font(.title2).foregroundStyle(.tint).frame(width: 32)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("스티커 키보드도 켜 보세요").font(.headline)
+                                Text("채팅 중에 앱을 오가지 않아도 돼요.").font(.subheadline).foregroundStyle(.secondary)
+                            }
+                            Spacer(minLength: 0)
+                            Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+                        }
+                        .padding(16)
+                        .background(Color(uiColor: .secondarySystemGroupedBackground), in: .rect(cornerRadius: 20))
+                        .contentShape(.rect(cornerRadius: 20))
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("onboardingKeyboard")
                     #endif
-                    Text("이미지 붙여넣기를 지원하는 앱에서 사용할 수 있어요.")
-                        .font(.footnote).foregroundStyle(.secondary)
                 }
-                .padding(28)
-                .frame(maxWidth: 560, alignment: .leading)
-                .frame(maxWidth: .infinity)
+                .padding(24)
+                .frame(maxWidth: 520).frame(maxWidth: .infinity)
             }
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                Button("시작하기", action: finish)
-                    .appGlassButton(prominent: true)
-                    .controlSize(.large)
-                    .accessibilityIdentifier("finishOnboarding")
-                    .padding(.vertical, 12)
-                    .frame(maxWidth: .infinity)
-                    // The last lines scroll under the button; without a background they overlap it.
-                    .background(.background)
-                    .overlay(alignment: .top) { Divider() }
-            }
-            .navigationTitle("StickerBridge")
-            .navigationBarTitleDisplayMode(.inline)
-            .interactiveDismissDisabled()
+            .background(Color(uiColor: .systemGroupedBackground))
+            .safeAreaBar(edge: .bottom) { startButton }
         }
+        .interactiveDismissDisabled()
     }
 
-    private var title: String {
-        #if targetEnvironment(macCatalyst)
-        "맥에서 바로 꺼내 쓰세요"
-        #else
-        isPad ? "아이패드에서 더 편하게 보내세요" : "좋아하는 스티커를 보내세요"
-        #endif
+    private var startButton: some View {
+        Button(action: finish) { Text("시작하기").frame(maxWidth: .infinity) }
+            .appButton(.primary).controlSize(.large)
+            .accessibilityIdentifier("finishOnboarding")
+            .padding(.horizontal, 24).padding(.vertical, 12)
+            .frame(maxWidth: 520)
     }
 
     #if targetEnvironment(macCatalyst)
-    private var shortcut: String {
-        MacDesktopCoordinator.shared.settings["shortcut"] as? String ?? "⌥⇧S"
+    private var shortcut: String { MacDesktopCoordinator.shared.settings["shortcut"] as? String ?? "⌥⇧S" }
+    #else
+    private var keyboardGuide: some View {
+        ScrollView {
+            KeyboardSetupGuide().padding(24).frame(maxWidth: 520, alignment: .leading).frame(maxWidth: .infinity)
+        }
+        .background(Color(uiColor: .systemGroupedBackground))
+        .navigationTitle("키보드 설정").navigationBarTitleDisplayMode(.inline)
     }
     #endif
-
-    private func step(_ number: String, title: String, detail: String) -> some View {
-        HStack(alignment: .top, spacing: 14) {
-            Text(number)
-                .font(.subheadline.bold()).foregroundStyle(.tint)
-                .frame(width: 30, height: 30)
-                .background(.tint.opacity(0.1), in: Circle())
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 5) {
-                Text(title).font(.headline)
-                Text(detail).font(.subheadline).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-    }
 }

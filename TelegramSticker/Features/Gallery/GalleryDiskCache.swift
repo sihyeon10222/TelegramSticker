@@ -24,13 +24,13 @@ nonisolated enum GalleryDiskCache {
         return names.compactMap { name in
             guard let pack = GalleryMetadataStore.savedPack(name: name) else { return nil }
             let installed = library?.packs.first { $0.telegramName == name }
-            let previews = pack.stickers.prefix(3).compactMap { sticker -> GalleryCachedCard.Preview? in
+            let previews = pack.stickers.prefix(GalleryCatalog.previewCount).compactMap { sticker -> GalleryCachedCard.Preview? in
                 let key = GalleryPreviewStore.key(pack: name, sticker: sticker)
                 let png = root.appendingPathComponent(key + ".png")
                 let gif = root.appendingPathComponent(key + ".gif")
                 var poster = fm.fileExists(atPath: png.path) ? png : nil
                 var animation = sticker.format != "static" && fm.fileExists(atPath: gif.path) ? gif : nil
-                if poster == nil, let record = installed?.stickers.first(where: { $0.id == sticker.id }), let reader {
+                if poster == nil, let record = installed?.stickers.first(where: { $0.id == sticker.id && $0.sourceFormat == sticker.format }), let reader {
                     if let file = try? reader.file(record.thumbnailPath), fm.fileExists(atPath: file.path) { poster = file }
                     if let path = record.playbackPath ?? record.animationPath,
                        let file = try? reader.file(path), fm.fileExists(atPath: file.path) { animation = file }
@@ -39,7 +39,7 @@ nonisolated enum GalleryDiskCache {
                       let source = CGImageSourceCreateWithURL(sourceURL as CFURL, nil),
                       let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
                         kCGImageSourceCreateThumbnailFromImageAlways: true,
-                        kCGImageSourceThumbnailMaxPixelSize: 96,
+                        kCGImageSourceThumbnailMaxPixelSize: GalleryPreviewStore.posterPixels,
                         kCGImageSourceShouldCacheImmediately: true
                       ] as CFDictionary) else { return nil }
                 return GalleryCachedCard.Preview(sticker: sticker,

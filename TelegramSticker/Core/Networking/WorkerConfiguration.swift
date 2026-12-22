@@ -1,8 +1,13 @@
 import Foundation
+import Security
 
-nonisolated struct WorkerConfiguration: Codable, Sendable {
+nonisolated struct WorkerConfiguration: Sendable {
+    /// The app's own service. It needs no key: WorkerClient gets a short-lived session token by itself.
+    static let production = try! WorkerConfiguration(address: "https://stickerbridge.stickerbridge-worker.workers.dev", accessKey: "")
+
     let origin: URL
     let accessKey: String
+
     init(address: String, accessKey: String) throws {
         guard let c = URLComponents(string: address.trimmingCharacters(in: .whitespacesAndNewlines)),
               c.scheme == "https", let host = c.host, !host.isEmpty, c.user == nil, c.password == nil,
@@ -13,5 +18,11 @@ nonisolated struct WorkerConfiguration: Codable, Sendable {
         }
         origin = url
         self.accessKey = accessKey
+    }
+
+    /// Earlier versions kept a personal server address and key in the Keychain.
+    static func forgetSavedServer() {
+        SecItemDelete([kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "com.sihyeon.TelegramSticker.import",
+                       kSecAttrAccount as String: "worker"] as CFDictionary)
     }
 }

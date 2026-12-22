@@ -2,26 +2,27 @@ import BackgroundTasks
 import UIKit
 import Foundation
 import OSLog
-import UserNotifications
 
 /// CPU/network-only continued processing. The OS owns the progress Live Activity.
 @MainActor @Observable
 final class BackgroundWork {
     static let shared = BackgroundWork()
     private let logger = Logger(subsystem: "com.sihyeon.TelegramSticker", category: "BackgroundWork")
-    var notice: String?
     enum Kind: Sendable {
         case download, update, updateCheck, restoreOriginal, optimizationApply
+        /// Another try that the user did not ask for.
+        case automaticRetry
         var sendsCompletion: Bool {
             switch self {
             case .download, .update, .restoreOriginal, .optimizationApply: true
-            case .updateCheck: false
+            case .updateCheck, .automaticRetry: false
             }
         }
     }
     private struct Job {
         let kind: Kind
-        let title: String
+        var title: String
+        let work: LibraryActivity.Work?
         let cancel: @MainActor () -> Void
         #if !targetEnvironment(macCatalyst)
         var task: BGContinuedProcessingTask?
@@ -35,22 +36,44 @@ final class BackgroundWork {
         var finalized = false
         let started = ContinuousClock.now
         var lastPublished = Date.distantPast
-        var publishedSubtitle: String?
+        var publishedText: String?
+        /// Set while leaving the app would pause this job.
+        var notice: String?
+        var endedBySystem = false
     }
-    private var jobs: [String: Job] = [:]
-    /// The banner follows the oldest job. Dictionary order would let it jump between
-    /// jobs, and let its button cancel a different one than it describes.
-    private var current: Job? { jobs.values.min { $0.started < $1.started } }
-    var title: String? { current?.title }
-    var subtitle: String { current?.subtitle ?? "" }
-    var fraction: Double { guard let job = current else { return 0 }; let fraction = Double(job.completed) / Double(max(1, job.total)); return job.finalized ? fraction : min(0.99, fraction) }
-    func cancelCurrent() { current?.cancel() }
+    private var jobs: [String: Job] = [:] {
+        // Separate from the jobs, so the tab bar is not rebuilt for every progress report.
+        didSet { if hasWork == jobs.isEmpty { hasWork = !jobs.isEmpty } }
+    }
+    private(set) var hasWork = false
+    private static let foregroundOnly = "지금은 백그라운드에서 계속할 수 없어요. 앱을 열어 두면 계속 진행해요."
+    /// What the tab bar shows. Title, progress and the stop button always describe the same job.
+    struct Summary {
+        let title: String
+        let subtitle: String
+        let fraction: Double
+        /// Nil for checks that have no screen of their own.
+        let work: LibraryActivity.Work?
+        let cancel: @MainActor () -> Void
+    }
+    /// Work that changes the library comes first, then the oldest job.
+    private var currentJob: Job? {
+        jobs.values.min { ($0.work == nil ? 1 : 0, $0.started) < ($1.work == nil ? 1 : 0, $1.started) }
+    }
+    var notice: String? { currentJob?.notice }
+    var current: Summary? {
+        currentJob.map { job in
+            let fraction = Double(job.completed) / Double(max(1, job.total))
+            return Summary(title: job.title, subtitle: job.subtitle, fraction: job.finalized ? fraction : min(0.99, fraction),
+                           work: job.work, cancel: job.cancel)
+        }
+    }
 
-    func begin(kind: Kind, title: String, cancel: @escaping @MainActor () -> Void) async -> String? {
+    func begin(kind: Kind, title: String, work: LibraryActivity.Work? = nil, cancel: @escaping @MainActor () -> Void) async -> String? {
         let identifier = "com.sihyeon.TelegramSticker.work." + UUID().uuidString
         // Foreground progress and navigation must also work when the OS cannot
         // grant continued processing (including Simulator).
-        jobs[identifier] = Job(kind: kind, title: title, cancel: cancel)
+        jobs[identifier] = Job(kind: kind, title: title, work: work, cancel: cancel)
         #if targetEnvironment(macCatalyst)
         jobs[identifier]?.activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled], reason: title)
         Task { await WorkNotifications.shared.requestAuthorizationIfNeeded() }
@@ -60,34 +83,32 @@ final class BackgroundWork {
             Task { @MainActor in
                 guard var job = BackgroundWork.shared.jobs[identifier] else { return }
                 if job.bridge != .invalid { UIApplication.shared.endBackgroundTask(job.bridge); job.bridge = .invalid }
+                if job.task == nil { job.notice = Self.foregroundOnly }
                 BackgroundWork.shared.jobs[identifier] = job
-                if job.task == nil { BackgroundWork.shared.notice = "iOS 작업 승인을 기다리고 있어요. 승인되거나 앱으로 돌아오면 자동으로 계속해요." }
             }
         }
         jobs[identifier]?.bridge = bridge
         Task { await WorkNotifications.shared.requestAuthorizationIfNeeded() }
         #if targetEnvironment(simulator)
-        notice = "Simulator에서는 백그라운드 진행 표시를 검증할 수 없어요."
         return identifier
         #else
         guard BGTaskScheduler.shared.register(forTaskWithIdentifier: identifier, using: .main, launchHandler: { task in
             guard let task = task as? BGContinuedProcessingTask else { task.setTaskCompleted(success: false); return }
             Task { @MainActor in BackgroundWork.shared.attach(task, id: identifier) }
         }) else {
-            notice = "백그라운드 작업을 등록하지 못했어요. 앱을 열어 두면 계속 진행해요."
+            jobs[identifier]?.notice = Self.foregroundOnly
             return identifier
         }
         let request = BGContinuedProcessingTaskRequest(identifier: identifier, title: title, subtitle: "준비 중")
         request.strategy = .queue
         do {
             try await BGTaskScheduler.shared.submitTaskRequest(request)
-            notice = nil
             logger.info("Continued processing request accepted")
-            return identifier
         } catch {
-            notice = "현재 iOS가 백그라운드 실행을 허용하지 않아요. 앱을 열어 두면 계속 진행해요. (\((error as NSError).code))"
-            return identifier
+            jobs[identifier]?.notice = Self.foregroundOnly
+            DownloadDiagnostics.shared.record("BACKGROUND_REFUSED " + DownloadDiagnostics.errorDetails(error))
         }
+        return identifier
         #endif
         #endif
     }
@@ -96,15 +117,13 @@ final class BackgroundWork {
         guard var job = jobs[id] else { task.setTaskCompleted(success: false); return }
         task.expirationHandler = {
             Task { @MainActor in
-                guard let job = BackgroundWork.shared.jobs[id] else { return }
-                job.cancel()
-                BackgroundWork.shared.notice = "iOS 또는 사용자가 작업을 중단했어요. 앱에서 다시 시도하면 설치 완료된 팩은 건너뛰어요."
+                BackgroundWork.shared.jobs[id]?.endedBySystem = true
+                BackgroundWork.shared.jobs[id]?.cancel()
             }
         }
         logger.info("Continued processing execution granted")
         if job.bridge != .invalid { UIApplication.shared.endBackgroundTask(job.bridge); job.bridge = .invalid }
-        job.task = task; jobs[id] = job
-        notice = nil
+        job.task = task; job.notice = nil; jobs[id] = job
         report(id: id, completed: job.completed, total: job.total, subtitle: job.subtitle, finalized: job.finalized, force: true)
     }
     #endif
@@ -121,6 +140,14 @@ final class BackgroundWork {
         try Task.checkCancellation()
     }
 
+    /// True when the task ended from outside the app. iOS does not tell its own decision from a stop in the Live Activity.
+    func wasEndedBySystem(_ id: String?) -> Bool { id.flatMap { jobs[$0] }?.endedBySystem == true }
+
+    /// The name of a pack is often known only after the work has started.
+    func rename(id: String?, title: String) {
+        if let id { jobs[id]?.title = title }
+    }
+
     func report(id: String?, completed: Int64, total: Int64, subtitle: String, finalized: Bool = false, force: Bool = false) {
         guard let id, var job = jobs[id] else { return }
         job.total = max(1, total)
@@ -130,8 +157,9 @@ final class BackgroundWork {
         jobs[id] = job
         #if !targetEnvironment(macCatalyst)
         guard let task = job.task, force || finalized || Date().timeIntervalSince(job.lastPublished) >= 1 else { return }
-        let changed = job.publishedSubtitle != subtitle
-        job.lastPublished = Date(); job.publishedSubtitle = subtitle; jobs[id] = job
+        let text = job.title + subtitle
+        let changed = job.publishedText != text
+        job.lastPublished = Date(); job.publishedText = text; jobs[id] = job
         task.progress.totalUnitCount = job.total * 100
         task.progress.completedUnitCount = job.finalized ? job.completed * 100 : min(job.completed * 100, job.total * 99)
         if force || changed { task.updateTitle(job.title, subtitle: subtitle) }
@@ -148,8 +176,8 @@ final class BackgroundWork {
         Task {
             // iOS may suspend the app as soon as the lease below ends, so the
             // completion notification has to be registered first.
-            if job.kind.sendsCompletion, !cancelled {
-                await WorkNotifications.shared.deliver(title: job.title + (success ? " 완료" : " 종료 · 확인 필요"),
+            if job.kind.sendsCompletion, !cancelled || job.endedBySystem {
+                await WorkNotifications.shared.deliver(title: job.title + (success ? " 완료" : cancelled ? " 중단" : " · 확인이 필요해요"),
                     body: detail ?? job.subtitle, identifier: id, userInfo: notificationInfo)
             }
             #if !targetEnvironment(macCatalyst)

@@ -55,23 +55,25 @@ struct ImportTests {
                 RemoteSticker(id: String(repeating: "a", count: 64), format: "static", width: 512, height: 512, emoji: nil, fileSize: nil, hasThumbnail: false)
             ])), [:])
         }
-        // One field holds several links separated by whitespace, so keep this a single word.
-        model.link = "잘못된링크"
-        model.additionalLinks = ["https://t.me/addstickers/missing", "https://t.me/addstickers/testpack", "https://t.me/addstickers/TESTPACK"].map {
-            var item = AdditionalPackLink(); item.value = $0; return item
-        }
-        model.downloadBatch()
+        #expect(!model.add(text: "잘못된링크"))
+        #expect(model.notice?.isError == true && model.items.isEmpty)
+        model.add(names: ["missing", "testpack", "TESTPACK"], lookingUp: false)
+        #expect(model.items.map(\.name) == ["missing", "testpack"])
+        #expect(model.start())
         let deadline = ContinuousClock.now.advanced(by: .seconds(20))
         while model.busy && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
-        #expect(!model.busy)
+        #expect(model.stage == .finished)
         #expect(try reader.snapshot().packs.map(\.id) == ["telegram-testpack"])
-        #expect(model.batchStatuses[0].status.hasPrefix("실패"))
-        #expect(model.batchStatuses[1].status.contains("접근할 수 없어요"))
-        #expect(model.batchStatuses[2].status == "설치 완료")
-        #expect(model.batchStatuses[3].status.hasPrefix("중복"))
-        model.downloadBatch()
-        while model.busy && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
-        #expect(model.batchStatuses[2].status.hasPrefix("이미 설치됨"))
+        #expect(model.items.map(\.phase) == [.unavailable(StickerImportError.server(code: "pack_unavailable", retryable: false, retryAfter: 2).localizedDescription), .installed])
+        // A pack that does not exist is reported once and not offered for another try.
+        #expect(model.pending.isEmpty)
+        // Links that are already complete are recognised without installing them again.
+        let again = ImportModel(writer: LibraryWriter(reader: reader), root: root.appendingPathComponent("jobs"))
+        again.client = try client()
+        again.add(names: ["testpack"], lookingUp: false)
+        while !again.start() && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
+        while again.busy && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(again.items.map(\.phase) == [.alreadyInstalled])
     }
 
     @Test func linkParserAcceptsOnlyExplicitPublicStickerLinks() throws {
@@ -157,6 +159,8 @@ struct ImportTests {
         #expect(first.stickers.map(\.id) == [firstID])
         #expect(first.pendingStickerIDs == [secondID])
         #expect(first.telegramName == "testpack")
+        let jobs = try FileManager.default.subpathsOfDirectory(atPath: root.appendingPathComponent("jobs").path)
+        #expect(!jobs.contains { $0.contains(firstID) }) // The library has its own copy.
         let oldPNG = try reader.file(first.stickers[0].pngPath)
         #expect(PNGValidation.isValid(try Data(contentsOf: oldPNG)))
         let changedRemote = RemotePack(name: pack.name, title: pack.title, stickerType: pack.stickerType,
@@ -194,17 +198,6 @@ struct ImportTests {
         FixtureURLProtocol.respond = { _ in (200, Data("bad".utf8), [:]) }
         await #expect(throws: StickerImportError.self) { try await coordinator.install(pack(), client: client()) { _ in } }
         #expect(try reader.snapshot().packs.isEmpty)
-    }
-
-    @Test func draftRestorationIsScopedToServerAndValidated() async throws {
-        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let coordinator = ImportCoordinator(writer: LibraryWriter(reader: LibraryReader(root: root.appendingPathComponent("library"))), root: root)
-        let origin = URL(string: "https://fixture.example")!
-        let draft = ImportDraft(origin: origin, link: "https://t.me/addstickers/testpack", pack: pack())
-        try await coordinator.saveDraft(draft)
-        #expect(try await coordinator.draft(for: origin)?.pack == pack())
-        #expect(try await coordinator.draft(for: URL(string: "https://other.example")!) == nil)
     }
 
     @Test func animatedImportPublishesGIFAndPosterAndRetryReusesBothFiles() async throws {
@@ -278,46 +271,43 @@ struct ImportTests {
         await cache.end(root: root)
     }
 
-    @Test func batchFilesSurviveAFinishedPackAndDropOnlyRemovedPacks() async throws {
+    @Test func anotherImportKeepsThePreparedFilesOfAStoppedBatchForAFewDays() async throws {
         let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
-        let jobs = root.appendingPathComponent("jobs")
-        let coordinator = ImportCoordinator(writer: LibraryWriter(reader: LibraryReader(root: root.appendingPathComponent("library"))), root: jobs)
-        func link(_ name: String) -> String { "https://t.me/addstickers/" + name }
-        let first = try await coordinator.beginBatch(links: ["done", "half", "removed"].map(link))
-        for name in ["half", "removed"] {
-            try FileManager.default.createDirectory(at: first.appendingPathComponent(name), withIntermediateDirectories: true)
-            try Data("prepared".utf8).write(to: first.appendingPathComponent(name + "/one.png"))
+        let writer = LibraryWriter(reader: LibraryReader(root: root.appendingPathComponent("library")))
+        let jobs = root.appendingPathComponent("jobs"), fm = FileManager.default
+        let stopped = try await ImportBatch.begin(names: ["done", "half"], root: jobs, writer: writer)
+        for name in ["done", "half"] {
+            try fm.createDirectory(at: stopped.directory.appendingPathComponent(name + "/job"), withIntermediateDirectories: true)
+            try Data("prepared".utf8).write(to: stopped.directory.appendingPathComponent(name + "/job/one.png"))
         }
-        await coordinator.endBatch(directory: first, completed: false)
-        // The finished pack leaves the list when the import is restored, and one link is deleted.
-        let resumed = try await coordinator.beginBatch(links: [link("half")])
-        #expect(resumed == first)
-        #expect(FileManager.default.fileExists(atPath: resumed.appendingPathComponent("half/one.png").path))
-        #expect(!FileManager.default.fileExists(atPath: resumed.appendingPathComponent("removed").path))
-        await coordinator.endBatch(directory: resumed, completed: false)
-    }
-
-    @Test func onlyAnInterruptedBatchResumesByItself() async throws {
-        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let coordinator = ImportCoordinator(writer: LibraryWriter(reader: LibraryReader(root: root.appendingPathComponent("library"))), root: root)
-        let origin = URL(string: "https://fixture.example")!
-        try await coordinator.saveBatch(BatchImportDraft(origin: origin, links: ["https://t.me/addstickers/testpack"]))
-        #expect(try await coordinator.batchDraft(for: origin)?.stopped != true)
-        await coordinator.markBatchStopped(for: origin)
-        let draft = try #require(await coordinator.batchDraft(for: origin))
-        #expect(draft.stopped == true && draft.links.count == 1)
+        await stopped.end(finished: ["done"])
+        #expect(!fm.fileExists(atPath: stopped.directory.appendingPathComponent("done").path))
+        let half = stopped.directory.appendingPathComponent("half/job/one.png")
+        // Another pack is installed completely in between.
+        let other = try await ImportBatch.begin(names: ["other"], root: jobs, writer: writer)
+        await other.end(finished: ["other"])
+        #expect(fm.fileExists(atPath: half.path))
+        let resumed = try await ImportBatch.begin(names: ["half"], root: jobs, writer: writer, now: Date() + 30 * 86_400)
+        #expect(resumed.directory == stopped.directory)
+        #expect(fm.fileExists(atPath: half.path))
+        await resumed.end(finished: [])
+        let later = try await ImportBatch.begin(names: ["other"], root: jobs, writer: writer, now: Date() + 4 * 86_400)
+        #expect(!fm.fileExists(atPath: half.path))
+        await later.end(finished: ["other"])
+        #expect(!fm.fileExists(atPath: later.directory.path))
     }
 
     @Test func automaticRetryIsLimitedToErrorsThatCanHeal() {
         let sticker = pack().stickers[0]
-        func retries(_ error: Error) -> Bool { ImportFailure.record(sticker: sticker, stage: "다운로드", error: error).retriesAutomatically }
+        func retries(_ error: Error) -> Bool { ImportFailure.record(sticker: sticker, stage: .download, error: error).retriesAutomatically }
         #expect(retries(StickerImportError.network))
         #expect(retries(StickerImportError.server(code: "upstream_unavailable", retryable: true, retryAfter: 2)))
         #expect(!retries(StickerImportError.server(code: "asset_unavailable", retryable: false, retryAfter: 2)))
         #expect(!retries(StickerImportError.unsupportedFormat))
         #expect(!retries(CocoaError(.fileWriteOutOfSpace)))
+        #expect(!retries(StickerImportError.conversionTimeout) && !retries(WebMConversionFailure.deadline))
+        #expect(ImportFailure.record(sticker: sticker, stage: .conversion, error: StickerImportError.conversionTimeout).retryable)
         #expect(StickerImportError.server(code: "rate_limited", retryable: true, retryAfter: 60).isRateLimit)
         #expect(!StickerImportError.server(code: "upstream_unavailable", retryable: true, retryAfter: 2).isRateLimit)
     }
@@ -347,7 +337,8 @@ struct ImportTests {
         try await coordinator.install(pack, client: client) { _ in }
         #expect(try reader.snapshot().packs.map(\.id) == ["existing", "telegram-testpack"])
     }
-    @Test func freshUpdateMirrorsOrderAndDeletionAndPreservesOldPackOnFailure() async throws {
+
+    @Test func freshUpdateMirrorsOrderAndDeletionAndIsNotBlockedByABrokenSticker() async throws {
         let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let reader = LibraryReader(root: root.appendingPathComponent("library"))
@@ -357,30 +348,69 @@ struct ImportTests {
         var requests = 0
         FixtureURLProtocol.respond = { _ in requests += 1; return (200, webp, [:]) }
         try await coordinator.install(original, client: client) { _ in }
-        let before = try #require(reader.snapshot().packs.first)
         let new = RemoteSticker(id: String(repeating: "c", count: 64), format: "static", width: 512, height: 512, emoji: nil, fileSize: nil, hasThumbnail: false)
         let update = RemotePack(name: original.name, title: "업데이트", stickerType: "regular",
             stickers: [original.stickers[1], new], fetchedAt: Date().timeIntervalSince1970, refreshed: true)
         FixtureURLProtocol.respond = { _ in requests += 1; return (200, Data("damaged".utf8), [:]) }
-        await #expect(throws: StickerImportError.self) { try await coordinator.install(update, client: client, updating: true) { _ in } }
-        #expect(try reader.snapshot().packs.first?.revision == before.revision)
+        let partial = try await coordinator.install(update, client: client, mode: .update) { _ in }
+        #expect(partial.installed == 1 && partial.failed == 1 && partial.total == 2)
+        let incomplete = try #require(reader.snapshot().packs.first)
+        #expect(incomplete.title == "업데이트" && incomplete.stickers.map(\.id) == [original.stickers[1].id])
+        #expect(incomplete.pendingStickerIDs == [new.id])
         let failures = await ImportFailureStore.shared.load(name: original.name)
-        #expect(failures.count == 1 && failures.first?.stage == "변환")
+        #expect(failures.count == 1 && failures.first?.stage == .conversion)
         FixtureURLProtocol.respond = { _ in requests += 1; return (200, webp, [:]) }
-        let result = try await coordinator.install(update, client: client, updating: true) { _ in }
+        let result = try await coordinator.install(update, client: client, mode: .update) { _ in }
         #expect(result.installed == 2 && result.failed == 0)
         let updated = try #require(reader.snapshot().packs.first)
         #expect(updated.stickers.map(\.id) == [original.stickers[1].id, new.id])
         #expect(updated.lastCheckedAt != nil)
         #expect(requests == 4) // Two initial files, one failed new file, one retry; unchanged item reused.
         try FileManager.default.removeItem(at: reader.file(updated.stickers[0].pngPath))
-        try await coordinator.install(update, client: client, updating: true) { _ in }
+        try await coordinator.install(update, client: client, mode: .update) { _ in }
         #expect(requests == 5) // Repair only the missing local original.
         #expect(PNGValidation.isValid(try Data(contentsOf: reader.file(#require(reader.snapshot().packs.first?.stickers.first?.pngPath)))))
         let empty = RemotePack(name: original.name, title: original.title, stickerType: "regular", stickers: [], fetchedAt: Date().timeIntervalSince1970, refreshed: true)
-        try await coordinator.install(empty, client: client, updating: true) { _ in }
+        try await coordinator.install(empty, client: client, mode: .update) { _ in }
         #expect(try reader.snapshot().packs.first?.stickers.isEmpty == true)
         #expect(requests == 5)
+    }
+
+    @Test func updateLeavesOutDeletedStickersAndRestoreBringsThemBack() async throws {
+        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let reader = LibraryReader(root: root.appendingPathComponent("library"))
+        let writer = LibraryWriter(reader: reader), client = try client(), webp = try fixture("alpha-lossless"), original = pack()
+        let coordinator = ImportCoordinator(writer: writer, root: root.appendingPathComponent("jobs"))
+        let kept = original.stickers[0].id, deleted = original.stickers[1].id
+        var requested: [String] = []
+        FixtureURLProtocol.respond = { requested.append($0.url!.lastPathComponent); return (200, webp, [:]) }
+        try await coordinator.install(original, client: client) { _ in }
+        let installed = try #require(reader.snapshot().packs.first)
+        try await writer.deleteStickers(packID: installed.id, revision: installed.revision, ids: [deleted])
+        requested = []
+        var fresh = original
+        fresh.fetchedAt = Date().timeIntervalSince1970; fresh.refreshed = true
+        let result = try await coordinator.install(fresh, client: client, mode: .update, removedIDs: [deleted]) { _ in }
+        #expect(result.installed == 1 && result.total == 1 && result.failed == 0 && requested.isEmpty)
+        #expect(try reader.snapshot().packs.first?.stickers.map(\.id) == [kept])
+        // One original is gone from the server. The installed copy stays.
+        FixtureURLProtocol.respond = { request in
+            if request.url!.lastPathComponent == kept { return (404, Data(#"{"error":{"code":"asset_unavailable","retryable":false}}"#.utf8), [:]) }
+            return (200, webp, [:])
+        }
+        let restored = try await coordinator.install(fresh, client: client, mode: .restore) { _ in }
+        #expect(restored.installed == 1 && restored.failed == 1)
+        let complete = try #require(reader.snapshot().packs.first)
+        #expect(complete.stickers.map(\.id) == [kept, deleted] && complete.pendingStickerIDs == [])
+    }
+
+    @Test func missingConnectionIsReportedAtOnceWhileSomeoneWaits() async throws {
+        var requests = 0
+        FixtureURLProtocol.respond = { _ in requests += 1; throw URLError(.notConnectedToInternet) }
+        let client = try client()
+        await #expect(throws: StickerImportError.self) { try await client.pack(name: "testpack") }
+        #expect(requests == 1)
     }
 
     @Test func cancelledOrDeletedUpdateCannotResurrectPackAndLegacyServerCannotClaimFreshness() async throws {
@@ -396,7 +426,7 @@ struct ImportTests {
         let fresh = RemotePack(name: original.name, title: original.title, stickerType: "regular", stickers: original.stickers,
             fetchedAt: Date().timeIntervalSince1970, refreshed: true)
         let operation = Task {
-            try await coordinator.install(fresh, client: client, updating: true) { _ in try? await writer.delete(id: "telegram-testpack") }
+            try await coordinator.install(fresh, client: client, mode: .update) { _ in try? await writer.delete(id: "telegram-testpack") }
         }
         await #expect(throws: LibraryError.self) { try await operation.value }
         #expect(try reader.snapshot().packs.isEmpty)
