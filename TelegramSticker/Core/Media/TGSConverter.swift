@@ -40,11 +40,16 @@ nonisolated enum TGSPayload {
     }
 }
 
-/// Conversion runs in the containing app. The keyboard only reads the finished GIF.
-@MainActor
-enum TGSConverter {
-    static func convert(_ data: Data, output: URL? = nil, quality: AnimationQuality = .original) async throws -> ConvertedAnimation {
-        let json = try await Task.detached { try TGSPayload.decode(data) }.value
+/// A parsed, bounds-checked vector animation.
+nonisolated private struct TGSDocument: Sendable {
+    let animation: LottieAnimation
+    let width: Int, height: Int
+    let rate: Double, start: Double, end: Double
+    let nodes: Int, inflatedBytes: Int
+    var duration: Double { (end - start) / rate }
+
+    static func parse(_ data: Data) throws -> Self {
+        let json = try TGSPayload.decode(data)
         let object = try JSONSerialization.jsonObject(with: json)
         guard let root = object as? [String: Any],
               let width = root["w"] as? Int, let height = root["h"] as? Int,
@@ -69,62 +74,92 @@ enum TGSConverter {
                 pending.append(contentsOf: dictionary.values)
             } else if let values = value as? [Any] { pending.append(contentsOf: values) }
         }
-        DownloadDiagnostics.shared.record("TGS_PREFLIGHT compressedBytes=\(data.count) inflatedBytes=\(json.count) nodes=\(nodes) nodeLimit=250000 inflateLimit=2097152 dimensions=\(width)x\(height) sourceFPS=\(rate) duration=\((end - start) / rate)s quality=\(quality.label)")
-        let animation = try LottieAnimation.from(data: json)
-        let view = LottieAnimationView(animation: animation, configuration: LottieConfiguration(renderingEngine: .mainThread))
+        return Self(animation: try LottieAnimation.from(data: json), width: width, height: height,
+            rate: rate, start: start, end: end, nodes: nodes, inflatedBytes: json.count)
+    }
+}
+
+/// Image I/O encodes every frame when the file is finalized, a few hundred
+/// milliseconds for a full-size sticker. Never do that on the main actor.
+private actor TGSEncoder {
+    private let url: URL
+    private let destination: CGImageDestination
+    private var poster: Data?
+    init(url: URL, frames: Int) throws {
+        guard let destination = CGImageDestinationCreateWithURL(url as CFURL, UTType.gif.identifier as CFString, frames, nil) else {
+            throw StickerImportError.unsupportedFormat
+        }
+        CGImageDestinationSetProperties(destination, [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFLoopCount: 0]] as CFDictionary)
+        self.url = url
+        self.destination = destination
+    }
+    func add(_ image: CGImage, delay: Double) throws {
+        if poster == nil {
+            let png = NSMutableData()
+            guard let output = CGImageDestinationCreateWithData(png, UTType.png.identifier as CFString, 1, nil) else {
+                throw StickerImportError.unsupportedFormat
+            }
+            CGImageDestinationAddImage(output, image, nil)
+            guard CGImageDestinationFinalize(output) else { throw StickerImportError.unsupportedFormat }
+            poster = png as Data
+        }
+        CGImageDestinationAddImage(destination, image, [kCGImagePropertyGIFDictionary: [
+            kCGImagePropertyGIFDelayTime: delay, kCGImagePropertyGIFUnclampedDelayTime: delay
+        ]] as CFDictionary)
+    }
+    func finish() throws -> Data {
+        guard CGImageDestinationFinalize(destination), let poster, PNGValidation.isValid(poster),
+              GIFValidation.isValid(url: url) else { throw StickerImportError.unsupportedFormat }
+        return poster
+    }
+}
+
+/// Conversion runs in the containing app. The keyboard only reads the finished GIF.
+/// Lottie renders UIKit layers, so frames are drawn on the main actor; parsing and
+/// encoding are not.
+@MainActor
+enum TGSConverter {
+    static func convert(_ data: Data, output: URL? = nil, quality: AnimationQuality = .original) async throws -> ConvertedAnimation {
+        let document = try await Task.detached { try TGSDocument.parse(data) }.value
+        try Task.checkCancellation()
+        let width = document.width, height = document.height, rate = document.rate
+        let start = document.start, end = document.end, duration = document.duration
+        DownloadDiagnostics.shared.record("TGS_PREFLIGHT compressedBytes=\(data.count) inflatedBytes=\(document.inflatedBytes) nodes=\(document.nodes) nodeLimit=250000 inflateLimit=2097152 dimensions=\(width)x\(height) sourceFPS=\(rate) duration=\(duration)s quality=\(quality.label)")
+        let view = LottieAnimationView(animation: document.animation, configuration: LottieConfiguration(renderingEngine: .mainThread))
         let scale = min(1, Double(quality.pixels) / Double(max(width, height)))
         view.frame = CGRect(x: 0, y: 0, width: Double(width) * scale, height: Double(height) * scale)
         view.contentMode = .scaleAspectFit
         view.backgroundColor = .clear
         view.layoutIfNeeded()
-        let duration = (end - start) / rate
         let count = max(2, min(300, Int(ceil(duration * min(Double(quality.fps), rate)))))
         let result = output ?? FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".gif")
         var completed = false
         defer { if !completed { try? FileManager.default.removeItem(at: result) } }
-        guard let destination = CGImageDestinationCreateWithURL(result as CFURL, UTType.gif.identifier as CFString, count, nil) else {
-            throw StickerImportError.unsupportedFormat
-        }
-        CGImageDestinationSetProperties(destination, [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFLoopCount: 0]] as CFDictionary)
+        let encoder = try TGSEncoder(url: result, frames: count)
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1; format.opaque = false
         let renderer = UIGraphicsImageRenderer(size: view.bounds.size, format: format)
         var processing = 0.0
-        var poster: Data?
         for index in 0..<count {
             try await BackgroundWork.shared.waitForExecution()
             try Task.checkCancellation()
             guard processing < 45 else { throw StickerImportError.conversionTimeout }
             let frameStart = ProcessingCPUClock.seconds
-            try autoreleasepool {
+            let image = autoreleasepool {
                 view.currentFrame = start + (end - start) * Double(index) / Double(count)
                 view.forceDisplayUpdate()
-                guard let image = renderer.image(actions: { view.layer.render(in: $0.cgContext) }).cgImage else {
-                    throw StickerImportError.unsupportedFormat
-                }
-                if index == 0 {
-                    let png = NSMutableData()
-                    guard let output = CGImageDestinationCreateWithData(png, UTType.png.identifier as CFString, 1, nil) else {
-                        throw StickerImportError.unsupportedFormat
-                    }
-                    CGImageDestinationAddImage(output, image, nil)
-                    guard CGImageDestinationFinalize(output) else { throw StickerImportError.unsupportedFormat }
-                    poster = png as Data
-                }
-                // GIF stores centiseconds. Alternate 3/4 ticks at 30fps instead of
-                // truncating every frame to 3 ticks and speeding up the whole clip.
-                let ticks = max(1, Int((duration * Double(index + 1) / Double(count) * 100).rounded())
-                    - Int((duration * Double(index) / Double(count) * 100).rounded()))
-                let delay = Double(ticks) / 100
-                CGImageDestinationAddImage(destination, image, [kCGImagePropertyGIFDictionary: [
-                    kCGImagePropertyGIFDelayTime: delay, kCGImagePropertyGIFUnclampedDelayTime: delay
-                ]] as CFDictionary)
+                return renderer.image(actions: { view.layer.render(in: $0.cgContext) }).cgImage
             }
             processing += max(0, ProcessingCPUClock.seconds - frameStart)
-            await Task.yield()
+            guard let image else { throw StickerImportError.unsupportedFormat }
+            // GIF stores centiseconds. Alternate 3/4 ticks at 30fps instead of
+            // truncating every frame to 3 ticks and speeding up the whole clip.
+            let ticks = max(1, Int((duration * Double(index + 1) / Double(count) * 100).rounded())
+                - Int((duration * Double(index) / Double(count) * 100).rounded()))
+            // Leaving the main actor for each frame also lets the interface update.
+            try await encoder.add(image, delay: Double(ticks) / 100)
         }
-        guard CGImageDestinationFinalize(destination), let poster, PNGValidation.isValid(poster),
-              GIFValidation.isValid(url: result) else { throw StickerImportError.unsupportedFormat }
+        let poster = try await encoder.finish()
         completed = true
         return ConvertedAnimation(file: result, poster: poster, quality: rate > Double(quality.fps) || scale < 1 ? quality.label : nil)
     }

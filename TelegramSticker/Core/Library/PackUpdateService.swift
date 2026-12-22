@@ -230,7 +230,8 @@ final class PackUpdateService {
             if hasSnapshot, installedPacks[pack.id]?.telegramName != name { throw CancellationError() }
             let entry = PackUpdateEntry(installed: installedPacks[pack.id] ?? pack, remote: remote,
                 checkedAt: remote.fetchedAt.map(Date.init(timeIntervalSince1970:)) ?? Date())
-            if requests[name]?.id == request.id {
+            // Another caller sharing this request may have finished or been cancelled first.
+            if requests[name] == nil || requests[name]?.id == request.id {
                 invalidatedChecks.remove(pack.id)
                 entries[pack.id] = entry
                 errors[pack.id] = nil
@@ -249,7 +250,7 @@ final class PackUpdateService {
         guard !resetting else { return }
         let candidates = packs.filter { $0.telegramName != nil }
         let ids = Set(candidates.map(\.id))
-        if let running = scans.first(where: { $0.value.ids == ids }) {
+        if let running = scans.first(where: { $0.value.ids == ids && !$0.value.task.isCancelled }) {
             if notify { scans[running.key]?.notify = true }
             await running.value.task.value
             return

@@ -18,6 +18,9 @@ nonisolated struct ImportFailure: Codable, Identifiable, Sendable {
     let message: String
     let retryable: Bool
     var technicalDetails: String? = nil
+    /// A damaged, unsupported or missing file is the same after another download,
+    /// and a full disk needs the user first. Those wait for a manual retry.
+    var retriesAutomatically: Bool { retryable && code != "disk_full" }
     static func record(sticker: RemoteSticker, stage: String, error: Error) -> Self {
         var code = "conversion_failed", retryable = false
         var message = error.localizedDescription

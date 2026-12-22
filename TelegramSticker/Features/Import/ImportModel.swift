@@ -169,9 +169,20 @@ final class ImportModel: Identifiable {
                     }
                     try await coordinator.saveBatch(BatchImportDraft(origin: client.configuration.origin,
                         links: ["https://t.me/addstickers/" + pack.name], updating: updating, restoringOriginal: restoringOriginal, updateScope: updateScope))
-                    let receipt = try await coordinator.install(pack, client: client, updating: updating, onlyIDs: onlyIDs, restoringOriginal: restoringOriginal, expectedRevision: expectedRevision, updateScope: updateScope) { value in
-                        await self.updateProgress(value)
+                    // Same directory layout as a batch, so either flow can resume the other's files.
+                    let directory = try await coordinator.beginBatch(links: ["https://t.me/addstickers/" + pack.name])
+                    let receipt: ImportResult
+                    do {
+                        let worker = try await coordinator.batchWorker(directory: directory, name: pack.name)
+                        receipt = try await worker.install(pack, client: client, updating: updating, onlyIDs: onlyIDs, restoringOriginal: restoringOriginal, expectedRevision: expectedRevision, updateScope: updateScope) { value in
+                            await self.updateProgress(value)
+                        }
+                        await coordinator.endBatch(directory: directory, completed: receipt.failed == 0)
+                    } catch {
+                        await coordinator.endBatch(directory: directory, completed: false)
+                        throw error
                     }
+                    if receipt.failed == 0 { await coordinator.clearDraft() }
                     result = receipt; installed = receipt.failed == 0; message = updating && receipt.failed == 0 ? "업데이트 완료" : receipt.message; success = receipt.failed == 0
                     if let current = try? await coordinator.installedPack(named: pack.name) {
                         await PackUpdateService.shared.didInstall(remote: pack, installed: current)
@@ -183,6 +194,7 @@ final class ImportModel: Identifiable {
                     }
                 } catch is CancellationError { message = "중단했어요. 다시 시도하면 준비된 파일을 재사용해요." }
                 catch { message = error.localizedDescription; DownloadDiagnostics.shared.record("FAIL " + DownloadDiagnostics.errorDetails(error)) }
+                if !success { await coordinator.markBatchStopped(for: client.configuration.origin) }
                 failures = await ImportFailureStore.shared.load(name: pack.name)
                 if !success, let message { DownloadDiagnostics.shared.record("\(pack.name) · 설치 종료 · \(message)") }
             }
@@ -214,7 +226,7 @@ final class ImportModel: Identifiable {
                 defer { BackgroundWork.shared.end(id: backgroundID, success: success, detail: completionDetail, cancelled: Task.isCancelled); backgroundID = nil; busy = false }
                 do {
                     try await coordinator.saveBatch(BatchImportDraft(origin: client.configuration.origin, links: links, updating: batchUpdating, restoringOriginal: restoringOriginal, updateScope: updateScope))
-                    let directory = try await coordinator.beginBatch(links: links, origin: client.configuration.origin, updating: batchUpdating)
+                    let directory = try await coordinator.beginBatch(links: links)
                     do {
                         var seen = Set<String>()
                         var pending: [(index: Int, name: String)] = []
@@ -281,6 +293,7 @@ final class ImportModel: Identifiable {
                     }
                     message = error is CancellationError ? "중단했어요. 설치 완료한 팩은 유지해요." : error.localizedDescription
                 }
+                if !success { await coordinator.markBatchStopped(for: client.configuration.origin) }
             }
         }
     }
@@ -406,10 +419,12 @@ final class ImportModel: Identifiable {
         downloadSummary = value.displayText
         BackgroundWork.shared.report(id: backgroundID, completed: Int64(value.installedCount), total: Int64(value.total), subtitle: downloadSummary, finalized: value.applied)
     }
-    /// Only jobs whose download actually began are resumed; a saved preview is not an install request.
+    /// Only downloads interrupted by the process ending are resumed. A saved preview is not an
+    /// install request, and a cancelled or finished batch waits for the user.
     func resumePendingDownload() async -> Bool {
         await configure()
-        guard let client, let draft = try? await coordinator.batchDraft(for: client.configuration.origin), !draft.links.isEmpty else { return false }
+        guard let client, let draft = try? await coordinator.batchDraft(for: client.configuration.origin),
+              !draft.links.isEmpty, draft.stopped != true else { return false }
         let links = draft.updating ? draft.links : await incompleteLinks(draft.links)
         guard let first = links.first else { return false }
         updating = draft.updating

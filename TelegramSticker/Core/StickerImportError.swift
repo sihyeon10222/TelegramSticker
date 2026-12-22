@@ -7,6 +7,11 @@ nonisolated enum StickerImportError: Error, LocalizedError {
     case network
     case conversionTimeout, updateFailed, refreshUnsupported
     case importInProgress
+    /// The server is refusing the whole client, not reporting one broken file.
+    var isRateLimit: Bool {
+        guard case .server(let code, _, _) = self else { return false }
+        return ["rate_limited", "upstream_rate_limited", "http_429"].contains(code)
+    }
     var errorDescription: String? {
         switch self {
         case .invalidLink: "https://t.me/addstickers/팩이름 형식의 공개 링크를 입력해 주세요."

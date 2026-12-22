@@ -33,14 +33,18 @@ final class BackgroundWork {
         var total: Int64 = 1
         var subtitle = "준비 중"
         var finalized = false
+        let started = ContinuousClock.now
         var lastPublished = Date.distantPast
         var publishedSubtitle: String?
     }
     private var jobs: [String: Job] = [:]
-    var title: String? { jobs.values.first?.title }
-    var subtitle: String { jobs.values.first?.subtitle ?? "" }
-    var fraction: Double { guard let job = jobs.values.first else { return 0 }; let fraction = Double(job.completed) / Double(max(1, job.total)); return job.finalized ? fraction : min(0.99, fraction) }
-    func cancelCurrent() { jobs.values.first?.cancel() }
+    /// The banner follows the oldest job. Dictionary order would let it jump between
+    /// jobs, and let its button cancel a different one than it describes.
+    private var current: Job? { jobs.values.min { $0.started < $1.started } }
+    var title: String? { current?.title }
+    var subtitle: String { current?.subtitle ?? "" }
+    var fraction: Double { guard let job = current else { return 0 }; let fraction = Double(job.completed) / Double(max(1, job.total)); return job.finalized ? fraction : min(0.99, fraction) }
+    func cancelCurrent() { current?.cancel() }
 
     func begin(kind: Kind, title: String, cancel: @escaping @MainActor () -> Void) async -> String? {
         let identifier = "com.sihyeon.TelegramSticker.work." + UUID().uuidString
@@ -139,15 +143,21 @@ final class BackgroundWork {
         #if targetEnvironment(macCatalyst)
         if let activity = job.activity { ProcessInfo.processInfo.endActivity(activity) }
         #else
-        if job.bridge != .invalid { UIApplication.shared.endBackgroundTask(job.bridge) }
         if success { job.task?.progress.completedUnitCount = job.task?.progress.totalUnitCount ?? 1 }
-        logger.info("Continued processing completed, success: \(success)")
-        job.task?.setTaskCompleted(success: success)
-        BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: id)
         #endif
-        if job.kind.sendsCompletion, !cancelled {
-            WorkNotifications.shared.send(title: job.title + (success ? " 완료" : " 종료 · 확인 필요"),
-                                          body: detail ?? job.subtitle, identifier: id, userInfo: notificationInfo)
+        Task {
+            // iOS may suspend the app as soon as the lease below ends, so the
+            // completion notification has to be registered first.
+            if job.kind.sendsCompletion, !cancelled {
+                await WorkNotifications.shared.deliver(title: job.title + (success ? " 완료" : " 종료 · 확인 필요"),
+                    body: detail ?? job.subtitle, identifier: id, userInfo: notificationInfo)
+            }
+            #if !targetEnvironment(macCatalyst)
+            if job.bridge != .invalid { UIApplication.shared.endBackgroundTask(job.bridge) }
+            logger.info("Continued processing completed, success: \(success)")
+            job.task?.setTaskCompleted(success: success)
+            BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: id)
+            #endif
         }
     }
 }

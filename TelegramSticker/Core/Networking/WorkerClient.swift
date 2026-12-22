@@ -11,14 +11,15 @@ nonisolated final class RejectRedirects: NSObject, URLSessionTaskDelegate, @unch
 private actor ImportServiceSession {
     static let shared = ImportServiceSession()
     private struct Credential: Decodable, Sendable { let token: String; let expiresAt: Double }
-    private var credentials: [URL: Credential] = [:]
-    private var pending: [URL: Task<Credential, Error>] = [:]
+    private struct Token: Sendable { let value: String; let validUntil: ContinuousClock.Instant }
+    private var credentials: [URL: Token] = [:]
+    private var pending: [URL: Task<Token, Error>] = [:]
 
     func token(origin: URL, session: URLSession) async throws -> String {
-        if let credential = credentials[origin], credential.expiresAt > Date().timeIntervalSince1970 + 60 {
-            return credential.token
+        if let credential = credentials[origin], credential.validUntil > .now.advanced(by: .seconds(60)) {
+            return credential.value
         }
-        let task: Task<Credential, Error>
+        let task: Task<Token, Error>
         if let existing = pending[origin] { task = existing }
         else {
             task = Task {
@@ -36,11 +37,14 @@ private actor ImportServiceSession {
                     throw StickerImportError.invalidResponse
                 }
                 let credential = try JSONDecoder().decode(Credential.self, from: Data(contentsOf: file))
-                let remaining = credential.expiresAt - Date().timeIntervalSince1970
+                // Measure the lifetime against the server's own clock. A device whose
+                // time is a few minutes off must still be able to import.
+                let serverNow = response.value(forHTTPHeaderField: "Date").flatMap(Self.httpDate) ?? Date()
+                let remaining = credential.expiresAt - serverNow.timeIntervalSince1970
                 guard credential.token.hasPrefix("sb1."), credential.token.utf8.count < 256,
                       credential.token.utf8.allSatisfy({ $0 >= 33 && $0 <= 126 }),
                       remaining > 0, remaining <= 3700 else { throw StickerImportError.invalidResponse }
-                return credential
+                return Token(value: credential.token, validUntil: .now.advanced(by: .seconds(remaining)))
             }
             pending[origin] = task
         }
@@ -48,15 +52,22 @@ private actor ImportServiceSession {
             let credential = try await task.value
             credentials[origin] = credential
             pending[origin] = nil
-            return credential.token
+            return credential.value
         } catch { pending[origin] = nil; throw error }
+    }
+    private static func httpDate(_ value: String) -> Date? {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
+        return formatter.date(from: value)
     }
     func reset() {
         for task in pending.values { task.cancel() }
         pending.removeAll(); credentials.removeAll()
     }
     func invalidate(origin: URL, token: String) {
-        if credentials[origin]?.token == token { credentials[origin] = nil }
+        if credentials[origin]?.value == token { credentials[origin] = nil }
     }
 }
 
@@ -75,6 +86,8 @@ actor WorkerClient {
             self.session = URLSession(configuration: config, delegate: RejectRedirects(), delegateQueue: nil)
         }
     }
+    /// URLSession keeps its delegate and itself alive until it is invalidated.
+    deinit { session.finishTasksAndInvalidate() }
     static func resetServiceSession() async { await ImportServiceSession.shared.reset() }
     func gallery() async throws -> RemoteGallery {
         let data = try await request(path: "/v1/gallery")
@@ -139,7 +152,10 @@ actor WorkerClient {
                 if case let StickerImportError.server(code, retryable, retryAfter) = error {
                     description = "서버 \(code) · 재시도 가능 \(retryable)"
                     if retryable {
-                        await DownloadRequestBudget.shared.backOff(seconds: retryAfter)
+                        // One broken file must not pause every other download.
+                        if (error as? StickerImportError)?.isRateLimit == true {
+                            await DownloadRequestBudget.shared.backOff(seconds: retryAfter)
+                        }
                         if attempt < maximumRetries {
                             delay = Double(max(1, retryAfter)) + Double.random(in: 0.2...1.5)
                         }

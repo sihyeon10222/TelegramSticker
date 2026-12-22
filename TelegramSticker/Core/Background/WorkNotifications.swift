@@ -26,9 +26,6 @@ final class WorkNotifications: NSObject, UNUserNotificationCenterDelegate {
         do { _ = try await center.requestAuthorization(options: [.alert]) }
         catch { DownloadDiagnostics.shared.record("완료 알림 권한 요청 실패 · " + error.localizedDescription) }
     }
-    func send(title: String, body: String, identifier: String = UUID().uuidString, userInfo: [String: String] = [:]) {
-        Task { await deliver(title: title, body: body, identifier: identifier, userInfo: userInfo) }
-    }
     /// Await enqueueing before releasing a background execution lease.
     func deliver(title: String, body: String, identifier: String = UUID().uuidString, userInfo: [String: String] = [:]) async {
         let content = UNMutableNotificationContent()

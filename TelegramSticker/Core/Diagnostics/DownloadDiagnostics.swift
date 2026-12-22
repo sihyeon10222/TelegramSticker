@@ -35,34 +35,60 @@ nonisolated struct DownloadLogOperation: Codable, Identifiable {
     var summary: String?
 }
 
+nonisolated private struct DownloadLogArchive: Codable, Sendable {
+    var operations: [DownloadLogOperation]
+    var entries: [DownloadLogEntry]
+}
+
+/// Encoding tens of thousands of entries takes long enough to drop frames, and
+/// every download reschedules it. Only this actor reads or writes the file.
+private actor DownloadLogFile {
+    private let url = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("download-log.json")
+    func load() -> DownloadLogArchive? {
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        if let saved = try? JSONDecoder().decode(DownloadLogArchive.self, from: data) { return saved }
+        guard let legacy = try? JSONDecoder().decode([DownloadLogEntry].self, from: data), let first = legacy.first, let last = legacy.last else { return nil }
+        let operation = DownloadLogOperation(started: first.date, ended: last.date, title: "이전 버전 로그", outcome: "이전 기록")
+        return DownloadLogArchive(operations: [operation], entries: legacy.map { var entry = $0; entry.operationID = operation.id; return entry })
+    }
+    private var savedSequence = 0
+    func save(_ archive: DownloadLogArchive, sequence: Int) {
+        guard sequence > savedSequence else { return }
+        savedSequence = sequence
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if let data = try? JSONEncoder().encode(archive) { try? data.write(to: url, options: .atomic) }
+    }
+}
+
 @MainActor @Observable
 final class DownloadDiagnostics {
     static let shared = DownloadDiagnostics()
-    private static var file: URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("download-log.json")
-    }
-    private struct Archive: Codable {
-        var operations: [DownloadLogOperation]
-        var entries: [DownloadLogEntry]
-    }
+    private static let entriesPerOperation = 3000
     private(set) var entries: [DownloadLogEntry] = []
     private(set) var operations: [DownloadLogOperation] = []
-    private var pendingSave: Task<Void, Never>?
-    private init() {
-        guard let data = try? Data(contentsOf: Self.file) else { return }
-        if let saved = try? JSONDecoder().decode(Archive.self, from: data) {
-            entries = saved.entries; operations = saved.operations
-            for index in operations.indices where operations[index].ended == nil && operations[index].outcome == "진행 중" {
-                operations[index].ended = Date()
-                operations[index].outcome = "중단 · 앱 종료"
+    @ObservationIgnored private let file = DownloadLogFile()
+    @ObservationIgnored private var pendingSave: Task<Void, Never>?
+    @ObservationIgnored private var entryCounts: [UUID: Int] = [:]
+    /// Nothing is written until the previous log is merged, so an early record cannot replace it.
+    @ObservationIgnored private var restored = false
+    @ObservationIgnored private var discardsPreviousLog = false
+    @ObservationIgnored private var saveSequence = 0
+    private init() { Task { await restore() } }
+    private func restore() async {
+        let saved = await file.load()
+        if !discardsPreviousLog, var saved {
+            for index in saved.operations.indices where saved.operations[index].ended == nil && saved.operations[index].outcome == "진행 중" {
+                saved.operations[index].ended = Date()
+                saved.operations[index].outcome = "중단 · 앱 종료"
             }
-        } else if let legacy = try? JSONDecoder().decode([DownloadLogEntry].self, from: data), !legacy.isEmpty {
-            let operation = DownloadLogOperation(started: legacy.first!.date, ended: legacy.last!.date,
-                title: "이전 버전 로그", outcome: "이전 기록")
-            operations = [operation]
-            entries = legacy.map { var entry = $0; entry.operationID = operation.id; return entry }
+            operations = saved.operations + operations
+            entries = saved.entries + entries
+            for case let id? in saved.entries.map(\.operationID) { entryCounts[id, default: 0] += 1 }
         }
+        restored = true
+        trim()
+        persist()
     }
     /// Task-local identity follows child tasks, keeping concurrent packs in their parent batch.
     func run(title: String, body: @MainActor () async -> Void) async {
@@ -118,18 +144,24 @@ final class DownloadDiagnostics {
         }
         entries.append(DownloadLogEntry(detail: detail, operationID: operationID, packName: DiagnosticContext.packName))
         // Bound each operation independently; one large pack cannot erase another operation.
+        // Trim in blocks, so a long download does not rescan the whole log for every line.
         if let operationID {
-            let ids = entries.filter { $0.operationID == operationID }
-            if ids.count > 3000 {
-                let removed = Set(ids.prefix(ids.count - 3000).map(\.id))
-                entries.removeAll { removed.contains($0.id) }
+            entryCounts[operationID, default: 0] += 1
+            if entryCounts[operationID, default: 0] >= Self.entriesPerOperation + 300 {
+                var excess = 300
+                entries.removeAll { entry in
+                    guard excess > 0, entry.operationID == operationID else { return false }
+                    excess -= 1
+                    return true
+                }
+                entryCounts[operationID, default: 0] -= 300
             }
         }
         trim()
         // Coalesce bursts of HTTP/frame diagnostics rather than rewriting on every entry.
         if pendingSave == nil {
             pendingSave = Task {
-                try? await Task.sleep(for: .milliseconds(500))
+                try? await Task.sleep(for: .seconds(2))
                 guard !Task.isCancelled else { return }
                 pendingSave = nil; persist()
             }
@@ -141,13 +173,16 @@ final class DownloadDiagnostics {
             let removed = Set(completed.prefix(completed.count - 40).map(\.id))
             operations.removeAll { removed.contains($0.id) }
             entries.removeAll { $0.operationID.map(removed.contains) == true }
+            for id in removed { entryCounts[id] = nil }
         }
     }
     func clear() {
         pendingSave?.cancel(); pendingSave = nil
         // Keep active identities so subsequent events still belong to the same work.
         operations.removeAll { $0.ended != nil || $0.outcome != "진행 중" }
-        entries.removeAll(); persist()
+        entries.removeAll(); entryCounts.removeAll()
+        discardsPreviousLog = true
+        persist()
     }
     var text: String { entries.map { "[\($0.date.ISO8601Format())] \($0.detail)" }.joined(separator: "\n") }
     func export(_ ids: Set<UUID>) -> String {
@@ -159,9 +194,9 @@ final class DownloadDiagnostics {
         }.joined(separator: "\n\n")
     }
     private func persist() {
-        try? FileManager.default.createDirectory(at: Self.file.deletingLastPathComponent(), withIntermediateDirectories: true)
-        if let data = try? JSONEncoder().encode(Archive(operations: operations, entries: entries)) {
-            try? data.write(to: Self.file, options: .atomic)
-        }
+        guard restored else { return }
+        let archive = DownloadLogArchive(operations: operations, entries: entries)
+        saveSequence += 1
+        Task { [file, saveSequence] in await file.save(archive, sequence: saveSequence) }
     }
 }

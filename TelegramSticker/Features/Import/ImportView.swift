@@ -224,7 +224,7 @@ struct ImportView: View {
                         }
                         if !updating || model.restoringOriginal || model.installed || model.updateEntry?.difference.hasChanges(in: model.updateScope) == true {
                         Button { model.download() } label: {
-                            let title = model.restoringOriginal ? (model.installed ? "원본 복원 완료" : "원본 복원") : updating ? (model.installed ? "업데이트 완료" : "업데이트") : model.result.map { $0.failed > 0 ? "실패한 \($0.failed)개 다시 시도" : "설치 완료" }
+                            let title = model.busy ? "진행 중" : model.restoringOriginal ? (model.installed ? "원본 복원 완료" : "원본 복원") : updating ? (model.installed ? "업데이트 완료" : "업데이트") : model.result.map { $0.failed > 0 ? "실패한 \($0.failed)개 다시 시도" : "설치 완료" }
                                 ?? (model.progress == nil ? "스티커 설치" : "다시 시도")
                             Text(title).frame(maxWidth: .infinity)
                         }
@@ -247,8 +247,8 @@ struct ImportView: View {
                             PackUpdateChangesView(entry: entry, client: model.client)
                         } else if !updating || model.restoringOriginal {
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: stickerWidth, maximum: max(stickerWidth, 88)), spacing: 8)], spacing: 8) {
-                            ForEach(pack.stickers) { sticker in
-                                RemoteStickerPreview(pack: pack.name, sticker: sticker, client: model.client)
+                            ForEach(Array(pack.stickers.enumerated()), id: \.element.id) { index, sticker in
+                                RemoteStickerPreview(pack: pack.name, sticker: sticker, client: model.client, index: index, paused: model.busy)
                             }
                         }
                         }
@@ -260,7 +260,7 @@ struct ImportView: View {
                     }
                     if model.busy {
                         if let notice = BackgroundWork.shared.notice { Text(notice).font(.caption).foregroundStyle(.secondary) }
-                        else { Text("앱을 나가도 계속 진행해요. 진행 상황은 시스템 Live Activity에서 확인할 수 있어요.").font(.caption).foregroundStyle(.secondary) }
+                        else if model.installing { Text("앱을 나가도 계속 진행해요. 진행 상황은 시스템 Live Activity에서 확인할 수 있어요.").font(.caption).foregroundStyle(.secondary) }
                         ProgressView()
                         Button("취소") { model.cancel() }
                     }
@@ -289,7 +289,10 @@ struct ImportView: View {
             } message: { Text("이번에 받은 스티커만 용량을 최적화해 바로 적용해요. 기존 스티커는 유지해요.") }
             .sheet(item: $postInstallOptimization) { OptimizationView(request: $0) }
             .onAppear { ImportActivity.shared.visibleImportIDs.insert(model.id) }
-            .onDisappear { ImportActivity.shared.visibleImportIDs.remove(model.id) }
+            .onDisappear {
+                ImportActivity.shared.visibleImportIDs.remove(model.id)
+                GalleryPreviewState.shared.cancelLoading()
+            }
             .fileImporter(isPresented: $importLinkFile, allowedContentTypes: [.stickerBridgeLinks, .plainText], allowsMultipleSelection: false, onCompletion: readLinks)
             .task {
                 guard !resumesSession else { return }

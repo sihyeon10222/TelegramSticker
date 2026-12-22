@@ -52,6 +52,24 @@ struct LibraryTests {
         #expect(try reader.snapshot().packs.map(\.id) == ["first"])
     }
 
+    @Test func fullLibraryRejectsAnotherPackAndStaysReadable() async throws {
+        let (reader, inputs) = try fixture()
+        defer { try? FileManager.default.removeItem(at: reader.root) }
+        let writer = LibraryWriter(reader: reader)
+        try await writer.install(id: "first", title: "첫 팩", stickers: inputs)
+        var index = try reader.index()
+        for number in 1..<LibraryReader.maximumPacks {
+            index.packs.append(PackReference(id: "pack-\(number)", manifestPath: "packs/pack-\(number)/revision/manifest.json"))
+        }
+        try JSONEncoder().encode(index).write(to: reader.file("index.json"), options: .atomic)
+        await #expect(throws: LibraryError.tooManyPacks) { try await writer.install(id: "extra", title: "초과", stickers: inputs) }
+        #expect(try reader.index().packs.count == LibraryReader.maximumPacks)
+        // One pack can be read or changed without touching the unreadable others.
+        #expect(try reader.pack(id: "first")?.title == "첫 팩")
+        #expect(try reader.pack(id: "extra") == nil)
+        #expect(throws: LibraryError.self) { try reader.pack(id: "pack-1") }
+    }
+
     @Test func duplicateConcurrentInstallCannotCreateTwoPacks() async throws {
         let (reader, inputs) = try fixture()
         defer { try? FileManager.default.removeItem(at: reader.root) }

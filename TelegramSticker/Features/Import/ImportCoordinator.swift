@@ -7,6 +7,9 @@ nonisolated struct BatchImportDraft: Codable, Sendable {
     var updating = false
     var restoringOriginal: Bool? = nil
     var updateScope: PackUpdateScope? = nil
+    /// Set once the batch stopped on its own terms: cancelled, or finished with
+    /// failures. Its links stay available, but a launch must not restart it.
+    var stopped: Bool? = nil
 }
 nonisolated struct ImportDraft: Codable, Sendable {
     let origin: URL
@@ -17,6 +20,7 @@ nonisolated struct DownloadOutcome: Sendable {
     let sticker: RemoteSticker
     let file: URL?
     var animation: URL? = nil
+    var playback: URL? = nil
     let bytes: Int
     var failure: ImportFailure? = nil
     var quality: String? = nil
@@ -64,6 +68,13 @@ actor ImportCoordinator {
         return draft.origin == origin ? draft : nil
     }
 
+    /// Keeps the links for a manual retry without resuming them at the next launch.
+    func markBatchStopped(for origin: URL) {
+        guard var draft = try? batchDraft(for: origin) else { return }
+        draft.stopped = true
+        try? saveBatch(draft)
+    }
+
     func saveDraft(_ draft: ImportDraft) throws {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         try JSONEncoder().encode(draft).write(to: root.appendingPathComponent("draft.json"), options: .atomic)
@@ -80,6 +91,7 @@ actor ImportCoordinator {
         try draft.pack.validate(requestedName: StickerLink.parse(draft.link))
         return draft
     }
+    func clearDraft() { try? FileManager.default.removeItem(at: root.appendingPathComponent("draft.json")) }
     func installedResult(for pack: RemotePack) async throws -> ImportResult? {
         guard let installed = try await writer.pack(id: "telegram-" + pack.name) else { return nil }
         return ImportResult(installed: installed.stickers.count, total: installed.originalCount,
@@ -92,12 +104,18 @@ actor ImportCoordinator {
 
     /// One lease protects the batch from cache clearing and other imports. Each
     /// pack gets its own child cache so its cleanup cannot delete a sibling's files.
-    func beginBatch(links: [String], origin: URL, updating: Bool) async throws -> URL {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = .sortedKeys
-        let data = try encoder.encode(BatchImportDraft(origin: origin, links: links, updating: updating))
-        let key = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-        return try await ImportJobCache.shared.begin(root: root, key: key)
+    /// The directory does not depend on the link list: finishing one pack, or
+    /// resuming a single install as a batch, must still find the prepared files.
+    /// Each pack's own signature decides whether those files are still valid.
+    func beginBatch(links: [String]) async throws -> URL {
+        let key = SHA256.hash(data: Data("import-batch-v2".utf8)).map { String(format: "%02x", $0) }.joined()
+        let directory = try await ImportJobCache.shared.begin(root: root, key: key)
+        let names = Set(links.compactMap { try? StickerLink.parse($0) })
+        for entry in (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
+        where StickerLink.validName(entry.lastPathComponent) && !names.contains(entry.lastPathComponent) {
+            try? FileManager.default.removeItem(at: entry)
+        }
+        return directory
     }
 
     func batchWorker(directory: URL, name: String) throws -> ImportCoordinator {
@@ -209,6 +227,7 @@ actor ImportCoordinator {
                         try Task.checkCancellation()
                         let output = directory.appendingPathComponent(sticker.id + ".png")
                         let animation = directory.appendingPathComponent(sticker.id + ".gif")
+                        let playback = directory.appendingPathComponent(sticker.id + "-playback.gif")
                         let animated = sticker.format != "static"
                         // Initial download plus at most five complete re-downloads.
                         for retryAttempt in 0...5 {
@@ -222,7 +241,9 @@ actor ImportCoordinator {
                                    let data = try? Data(contentsOf: output, options: .mappedIfSafe), PNGValidation.isValid(data) {
                                     if !animated { return DownloadOutcome(sticker: sticker, file: output, bytes: data.count) }
                                     if let size = try? animation.resourceValues(forKeys: [.fileSizeKey]).fileSize, GIFValidation.isValid(url: animation) {
-                                        return DownloadOutcome(sticker: sticker, file: output, animation: animation, bytes: data.count + size, quality: (try? String(contentsOf: directory.appendingPathComponent(sticker.id + ".quality"), encoding: .utf8)))
+                                        return DownloadOutcome(sticker: sticker, file: output, animation: animation,
+                                            playback: Self.preparePlayback(from: animation, to: playback, reusing: true), bytes: data.count + size,
+                                            quality: (try? String(contentsOf: directory.appendingPathComponent(sticker.id + ".quality"), encoding: .utf8)))
                                     }
                                 }
                                 let source = directory.appendingPathComponent(sticker.id + ".source")
@@ -233,53 +254,65 @@ actor ImportCoordinator {
                                 // Download the next files while one animation is being converted.
                                 let conversionQueued = ContinuousClock.now
                                 try await Self.conversionGate.acquire()
-                                defer { Task { await Self.conversionGate.release() } }
-                                try Task.checkCancellation()
-                                try await BackgroundWork.shared.waitForExecution()
-                                let original = try Data(contentsOf: source, options: .mappedIfSafe)
-                                receivedBytes = original.count
-                                fileMagic = original.prefix(16).map { String(format: "%02x", $0) }.joined()
-                                await DownloadDiagnostics.shared.record("PIPELINE pack=\(pack.name) stickerID=\(sticker.id) format=\(sticker.format) dimensions=\(sticker.width)x\(sticker.height) declaredBytes=\(sticker.fileSize.map(String.init) ?? "unknown") receivedBytes=\(original.count) magic16=\(fileMagic) attempt=\(retryAttempt + 1)/6 stage=convert")
-                                try Task.checkCancellation()
-                                stage = "변환"
-                                let conversionStarted = ContinuousClock.now
-                                await DownloadDiagnostics.shared.record("CONVERSION_READY pack=\(pack.name) stickerID=\(sticker.id) queueWait=\(conversionQueued.duration(to: conversionStarted))")
                                 let png: Data
                                 var qualityLabel: String?
-                                if animated {
-                                    var converted: ConvertedAnimation?
-                                    for (index, quality) in AnimationQuality.fallback.enumerated() {
-                                        do {
-                                            if sticker.format == "animated" { converted = try await TGSConverter.convert(original, output: animation, quality: quality) }
-                                            else { converted = try await WebMConverter().convert(original, output: animation, quality: quality) }
-                                            if index > 0 { qualityLabel = quality.label }
-                                            break
-                                        } catch {
-                                            await DownloadDiagnostics.shared.record("CONVERSION pack=\(pack.name) stickerID=\(sticker.id) quality=\(quality.label) " + DownloadDiagnostics.errorDetails(error))
-                                            let resourceFailure = isConversionTimeout(error) ||
-                                                [WebMConversionFailure.deadline, .image, .output].contains(error as? WebMConversionFailure ?? .bitstream)
-                                            guard resourceFailure, index < AnimationQuality.fallback.count - 1 else { throw error }
+                                do {
+                                    try Task.checkCancellation()
+                                    try await BackgroundWork.shared.waitForExecution()
+                                    let original = try Data(contentsOf: source, options: .mappedIfSafe)
+                                    receivedBytes = original.count
+                                    fileMagic = original.prefix(16).map { String(format: "%02x", $0) }.joined()
+                                    await DownloadDiagnostics.shared.record("PIPELINE pack=\(pack.name) stickerID=\(sticker.id) format=\(sticker.format) dimensions=\(sticker.width)x\(sticker.height) declaredBytes=\(sticker.fileSize.map(String.init) ?? "unknown") receivedBytes=\(original.count) magic16=\(fileMagic) attempt=\(retryAttempt + 1)/6 stage=convert")
+                                    try Task.checkCancellation()
+                                    stage = "변환"
+                                    let conversionStarted = ContinuousClock.now
+                                    await DownloadDiagnostics.shared.record("CONVERSION_READY pack=\(pack.name) stickerID=\(sticker.id) queueWait=\(conversionQueued.duration(to: conversionStarted))")
+                                    if animated {
+                                        var converted: ConvertedAnimation?
+                                        for (index, quality) in AnimationQuality.fallback.enumerated() {
+                                            do {
+                                                if sticker.format == "animated" { converted = try await TGSConverter.convert(original, output: animation, quality: quality) }
+                                                else { converted = try await WebMConverter().convert(original, output: animation, quality: quality) }
+                                                if index > 0 { qualityLabel = quality.label }
+                                                break
+                                            } catch {
+                                                await DownloadDiagnostics.shared.record("CONVERSION pack=\(pack.name) stickerID=\(sticker.id) quality=\(quality.label) " + DownloadDiagnostics.errorDetails(error))
+                                                let resourceFailure = isConversionTimeout(error) ||
+                                                    [WebMConversionFailure.deadline, .image, .output].contains(error as? WebMConversionFailure ?? .bitstream)
+                                                guard resourceFailure, index < AnimationQuality.fallback.count - 1 else { throw error }
+                                            }
                                         }
-                                    }
-                                    guard let converted else { throw StickerImportError.unsupportedFormat }
-                                    png = converted.poster
-                                    qualityLabel = converted.quality ?? qualityLabel
-                                } else { png = try await converter.png(from: original) }
-                                await DownloadDiagnostics.shared.record("CONVERTED pack=\(pack.name) stickerID=\(sticker.id) elapsed=\(conversionStarted.duration(to: .now))")
+                                        guard let converted else { throw StickerImportError.unsupportedFormat }
+                                        png = converted.poster
+                                        qualityLabel = converted.quality ?? qualityLabel
+                                    } else { png = try await converter.png(from: original) }
+                                    await DownloadDiagnostics.shared.record("CONVERTED pack=\(pack.name) stickerID=\(sticker.id) elapsed=\(conversionStarted.duration(to: .now))")
+                                    await Self.conversionGate.release()
+                                } catch {
+                                    await Self.conversionGate.release()
+                                    throw error
+                                }
+                                try Task.checkCancellation()
+                                // Outside the conversion gate and the library writer: the
+                                // keyboard copy of one item is built while the next converts,
+                                // instead of all of them after the last download.
+                                let prepared = animated ? Self.preparePlayback(from: animation, to: playback, reusing: false) : nil
                                 try Task.checkCancellation()
                                 stage = "저장"
                                 try png.write(to: output, options: .atomic)
-                                if let qualityLabel { try qualityLabel.write(to: directory.appendingPathComponent(sticker.id + ".quality"), atomically: true, encoding: .utf8) }
+                                let qualityFile = directory.appendingPathComponent(sticker.id + ".quality")
+                                if let qualityLabel { try qualityLabel.write(to: qualityFile, atomically: true, encoding: .utf8) }
+                                else { try? FileManager.default.removeItem(at: qualityFile) }
                                 return DownloadOutcome(sticker: sticker, file: output, animation: animated ? animation : nil,
-                                    bytes: png.count, quality: qualityLabel)
+                                    playback: prepared, bytes: png.count, quality: qualityLabel)
                             } catch is CancellationError { throw CancellationError() }
                             catch {
                                 if Task.isCancelled { throw CancellationError() }
                                 let failure = ImportFailure.record(sticker: sticker, stage: stage, error: error)
-                                let stopForLimit = error is ImportLimitFailure
-                                let action = stopForLimit ? "확정된 제한 초과 · 자동 반복 중지" : retryAttempt < 5 ? "자동 재다운로드 \(retryAttempt + 1)/5" : "5회 재시도 종료"
+                                let stop = !failure.retriesAutomatically
+                                let action = stop ? "다시 받아도 같은 오류 · 자동 반복 중지" : retryAttempt < 5 ? "자동 재다운로드 \(retryAttempt + 1)/5" : "5회 재시도 종료"
                                 await DownloadDiagnostics.shared.record("FAIL pack=\(pack.name) code=\(failure.code) attempt=\(retryAttempt + 1)/6 elapsed=\(attemptStarted.duration(to: .now)) receivedBytes=\(receivedBytes.map(String.init) ?? "unknown") magic16=\(fileMagic) action=\(action) " + (failure.technicalDetails ?? failure.message))
-                                if retryAttempt == 5 || stopForLimit { return DownloadOutcome(sticker: sticker, file: nil, bytes: 0, failure: failure) }
+                                if retryAttempt == 5 || stop { return DownloadOutcome(sticker: sticker, file: nil, bytes: 0, failure: failure) }
                                 var seconds = min(30.0, pow(2.0, Double(retryAttempt + 1)))
                                 if case let StickerImportError.server(_, _, retryAfter) = error { seconds = max(seconds, Double(retryAfter)) }
                                 try await Task.sleep(for: .seconds(seconds + Double.random(in: 0.2...1.5)))
@@ -298,8 +331,10 @@ actor ImportCoordinator {
                     group.cancelAll(); throw LibraryError.invalidOrder
                 }
                 if result.file != nil { finished[result.sticker.id] = result } else { failed += 1 }
-                if let failure = result.failure { failures.append(failure) }
-                try await ImportFailureStore.shared.save(name: pack.name, failures: failures)
+                if let failure = result.failure {
+                    failures.append(failure)
+                    try await ImportFailureStore.shared.save(name: pack.name, failures: failures)
+                }
                 await progress(ImportProgress(completed: readyCount + finished.count, total: total, failed: failed))
             }
         }
@@ -316,7 +351,7 @@ actor ImportCoordinator {
             for (index, sticker) in pack.stickers.enumerated() {
                 if let result = finished[sticker.id], let file = result.file {
                     available[sticker.id] = LocalStickerInput(id: sticker.id, name: sticker.emoji ?? "스티커 \(index + 1)",
-                        url: file, sourceFormat: sticker.format, animationURL: result.animation, conversionQuality: result.quality)
+                        url: file, sourceFormat: sticker.format, animationURL: result.animation, playbackURL: result.playback, conversionQuality: result.quality)
                 } else if updating && (updateScope == .all || updateScope == .changes), var input = available[sticker.id] {
                     input = LocalStickerInput(id: input.id, name: sticker.emoji ?? "스티커 \(index + 1)",
                         url: input.url, sourceFormat: input.sourceFormat, animationURL: input.animationURL,
@@ -363,11 +398,19 @@ actor ImportCoordinator {
             guard try await writer.pack(id: existing.id)?.revision == existing.revision else { throw LibraryError.invalidOrder }
         }
         if pending.isEmpty { try? FileManager.default.removeItem(at: directory) }
-        if pending.isEmpty { try? FileManager.default.removeItem(at: root.appendingPathComponent("draft.json")) }
+        if pending.isEmpty { clearDraft() }
         await progress(ImportProgress(completed: updating ? total : previousCount + finished.count,
                                       total: total, failed: pending.count, applied: pending.isEmpty))
         return ImportResult(installed: updating ? total : previousCount + finished.count, total: total, failed: pending.count,
             downloadedStickerIDs: Set(finished.keys.map { "telegram-" + pack.name + "." + $0 }))
+    }
+}
+
+extension ImportCoordinator {
+    /// Optional work: LibraryWriter still builds the file when this one is missing.
+    nonisolated private static func preparePlayback(from animation: URL, to output: URL, reusing: Bool) -> URL? {
+        if reusing, GIFValidation.isValid(url: output) { return output }
+        do { try KeyboardPlaybackBuilder.build(from: animation, to: output); return output } catch { return nil }
     }
 }
 

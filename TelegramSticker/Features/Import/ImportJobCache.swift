@@ -61,6 +61,8 @@ actor ImportJobCache {
         activeRoots.insert(key)
         defer { activeRoots.remove(key) }
         try await writer.resetLibrary()
+        // An interrupted download would otherwise reinstall what was just deleted.
+        try? FileManager.default.removeItem(at: root.appendingPathComponent("batch-draft.json"))
     }
 
     func reset(root: URL, writer: LibraryWriter) async throws {
@@ -73,11 +75,22 @@ actor ImportJobCache {
             try await writer.resetLibrary()
             try AppDisposableCache.clear()
             let fm = FileManager.default
-            for directory in fm.urls(for: .applicationSupportDirectory, in: .userDomainMask) + fm.urls(for: .documentDirectory, in: .userDomainMask) {
+            var owned = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask) + fm.urls(for: .documentDirectory, in: .userDomainMask)
+            #if targetEnvironment(macCatalyst)
+            // Without App Sandbox these are the user's real ~/Library/Application Support
+            // and ~/Documents. A build that lost its entitlements must not empty them.
+            if ProcessInfo.processInfo.environment["APP_SANDBOX_CONTAINER_ID"] == nil { owned = [root] }
+            #endif
+            for directory in owned {
                 if fm.fileExists(atPath: directory.path) {
                     for file in try fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) { try fm.removeItem(at: file) }
                 }
             }
+            #if targetEnvironment(macCatalyst)
+            for caches in fm.urls(for: .cachesDirectory, in: .userDomainMask) {
+                try? fm.removeItem(at: caches.appendingPathComponent("StickerBridgeClipboard"))
+            }
+            #endif
             if let url = KeyboardAccessReceipt.url, fm.fileExists(atPath: url.path) { try fm.removeItem(at: url) }
             await GalleryMetadataStore.shared.clear()
             await GalleryPreviewStore.shared.endMaintenance()

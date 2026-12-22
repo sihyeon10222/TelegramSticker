@@ -9,6 +9,8 @@ nonisolated struct LocalStickerInput: Sendable {
     let url: URL
     var sourceFormat: String = "png"
     var animationURL: URL? = nil
+    /// Prepared during import; built here when it is missing.
+    var playbackURL: URL? = nil
     var conversionQuality: String? = nil
     var reusableFiles: ReusableStickerFiles? = nil
 }
@@ -40,9 +42,7 @@ actor LibraryWriter {
     }
 
     func pack(id: String) throws -> PackManifestV1? {
-        guard try contains(id: id) else { return nil }
-        guard let pack = try reader.snapshot(resolvingFiles: false).packs.first(where: { $0.id == id }) else { throw LibraryError.invalidIndex }
-        return pack
+        try reader.pack(id: id)
     }
 
     func hasRevision(id: String, revision: String) throws -> Bool {
@@ -90,6 +90,8 @@ actor LibraryWriter {
                   previous.telegramName == telegramName,
                   (mirroringRemote || Set(stickers.map(\.id)).isSuperset(of: Set(previous.stickers.map(\.id)))) else { throw LibraryError.invalidOrder }
         } else if position != nil { throw LibraryError.duplicatePack }
+        // The reader rejects a larger index as a whole, which would hide every pack.
+        if position == nil, index.packs.count >= LibraryReader.maximumPacks { throw LibraryError.tooManyPacks }
         if let pending = pendingStickerIDs {
             guard let name = telegramName, StickerLink.validName(name), name == name.lowercased(), id == "telegram-" + name,
                   pending.allSatisfy(LibraryReader.safeID), Set(pending).count == pending.count,
@@ -103,7 +105,6 @@ actor LibraryWriter {
         try fm.createDirectory(at: staging, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: staging) }
         var records: [StickerRecord] = []
-        var totalBytes = 0
         for sticker in stickers {
             try Task.checkCancellation()
             if let reused = try copyReusableFiles(sticker, to: staging, packID: id, revision: revision) {
@@ -112,17 +113,17 @@ actor LibraryWriter {
             }
             let data = try Data(contentsOf: sticker.url, options: .mappedIfSafe)
             guard PNGValidation.isValid(data) else { throw LibraryError.invalidImage }
-            totalBytes += data.count
             try data.write(to: staging.appendingPathComponent("\(sticker.id)-original.png"))
             let thumbnail = try Self.thumbnail(data)
-            totalBytes += thumbnail.count
             try thumbnail.write(to: staging.appendingPathComponent("\(sticker.id)-thumb.png"))
             let prefix = "packs/\(id)/\(revision)/"
             var animationPath: String?
             if let url = sticker.animationURL {
                 guard GIFValidation.isValid(url: url) else { throw LibraryError.invalidImage }
                 try fm.copyItem(at: url, to: staging.appendingPathComponent("\(sticker.id)-animation.gif"))
-                try KeyboardPlaybackBuilder.build(from: url, to: staging.appendingPathComponent("\(sticker.id)-playback.gif"))
+                let playback = staging.appendingPathComponent("\(sticker.id)-playback.gif")
+                if let prepared = sticker.playbackURL, GIFValidation.isValid(url: prepared) { try fm.copyItem(at: prepared, to: playback) }
+                else { try KeyboardPlaybackBuilder.build(from: url, to: playback) }
                 animationPath = prefix + "\(sticker.id)-animation.gif"
             }
             records.append(StickerRecord(id: sticker.id, name: sticker.name, format: "png",

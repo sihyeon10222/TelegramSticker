@@ -45,7 +45,7 @@ extension LibraryWriter {
         for pack in packs {
             try Task.checkCancellation()
             guard !pack.stickers.isEmpty else { continue }
-            let temporary = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            let temporary = FileManager.default.temporaryDirectory.appendingPathComponent("StickerOptimization-" + UUID().uuidString)
             try FileManager.default.createDirectory(at: temporary, withIntermediateDirectories: true)
             defer { try? FileManager.default.removeItem(at: temporary) }
             let packEnd = completed + pack.stickers.filter { stickerIDs == nil || stickerIDs!.contains(pack.id + "." + $0.id) }.count

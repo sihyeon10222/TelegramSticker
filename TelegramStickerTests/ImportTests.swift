@@ -49,13 +49,14 @@ struct ImportTests {
         let data = try fixture("alpha-lossless")
         FixtureURLProtocol.respond = { request in
             let path = request.url!.path
-            if path.contains("/missing") { return (404, Data(#"{"error":{"code":"pack_not_found","retryable":false}}"#.utf8), [:]) }
+            if path.contains("/missing") { return (404, Data(#"{"error":{"code":"pack_unavailable","retryable":false}}"#.utf8), [:]) }
             if path.contains("/assets/") { return (200, data, [:]) }
             return (200, try JSONEncoder().encode(RemotePack(name: "testpack", title: "테스트", stickerType: "regular", stickers: [
                 RemoteSticker(id: String(repeating: "a", count: 64), format: "static", width: 512, height: 512, emoji: nil, fileSize: nil, hasThumbnail: false)
             ])), [:])
         }
-        model.link = "잘못된 링크"
+        // One field holds several links separated by whitespace, so keep this a single word.
+        model.link = "잘못된링크"
         model.additionalLinks = ["https://t.me/addstickers/missing", "https://t.me/addstickers/testpack", "https://t.me/addstickers/TESTPACK"].map {
             var item = AdditionalPackLink(); item.value = $0; return item
         }
@@ -65,8 +66,8 @@ struct ImportTests {
         #expect(!model.busy)
         #expect(try reader.snapshot().packs.map(\.id) == ["telegram-testpack"])
         #expect(model.batchStatuses[0].status.hasPrefix("실패"))
-        #expect(model.batchStatuses[1].status.hasPrefix("실패"))
-        #expect(model.batchStatuses[2].status == "1개 설치 완료")
+        #expect(model.batchStatuses[1].status.contains("접근할 수 없어요"))
+        #expect(model.batchStatuses[2].status == "설치 완료")
         #expect(model.batchStatuses[3].status.hasPrefix("중복"))
         model.downloadBatch()
         while model.busy && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
@@ -275,6 +276,50 @@ struct ImportTests {
         #expect(!FileManager.default.fileExists(atPath: directory.path))
         #expect(FileManager.default.fileExists(atPath: unknown.path))
         await cache.end(root: root)
+    }
+
+    @Test func batchFilesSurviveAFinishedPackAndDropOnlyRemovedPacks() async throws {
+        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let jobs = root.appendingPathComponent("jobs")
+        let coordinator = ImportCoordinator(writer: LibraryWriter(reader: LibraryReader(root: root.appendingPathComponent("library"))), root: jobs)
+        func link(_ name: String) -> String { "https://t.me/addstickers/" + name }
+        let first = try await coordinator.beginBatch(links: ["done", "half", "removed"].map(link))
+        for name in ["half", "removed"] {
+            try FileManager.default.createDirectory(at: first.appendingPathComponent(name), withIntermediateDirectories: true)
+            try Data("prepared".utf8).write(to: first.appendingPathComponent(name + "/one.png"))
+        }
+        await coordinator.endBatch(directory: first, completed: false)
+        // The finished pack leaves the list when the import is restored, and one link is deleted.
+        let resumed = try await coordinator.beginBatch(links: [link("half")])
+        #expect(resumed == first)
+        #expect(FileManager.default.fileExists(atPath: resumed.appendingPathComponent("half/one.png").path))
+        #expect(!FileManager.default.fileExists(atPath: resumed.appendingPathComponent("removed").path))
+        await coordinator.endBatch(directory: resumed, completed: false)
+    }
+
+    @Test func onlyAnInterruptedBatchResumesByItself() async throws {
+        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let coordinator = ImportCoordinator(writer: LibraryWriter(reader: LibraryReader(root: root.appendingPathComponent("library"))), root: root)
+        let origin = URL(string: "https://fixture.example")!
+        try await coordinator.saveBatch(BatchImportDraft(origin: origin, links: ["https://t.me/addstickers/testpack"]))
+        #expect(try await coordinator.batchDraft(for: origin)?.stopped != true)
+        await coordinator.markBatchStopped(for: origin)
+        let draft = try #require(await coordinator.batchDraft(for: origin))
+        #expect(draft.stopped == true && draft.links.count == 1)
+    }
+
+    @Test func automaticRetryIsLimitedToErrorsThatCanHeal() {
+        let sticker = pack().stickers[0]
+        func retries(_ error: Error) -> Bool { ImportFailure.record(sticker: sticker, stage: "다운로드", error: error).retriesAutomatically }
+        #expect(retries(StickerImportError.network))
+        #expect(retries(StickerImportError.server(code: "upstream_unavailable", retryable: true, retryAfter: 2)))
+        #expect(!retries(StickerImportError.server(code: "asset_unavailable", retryable: false, retryAfter: 2)))
+        #expect(!retries(StickerImportError.unsupportedFormat))
+        #expect(!retries(CocoaError(.fileWriteOutOfSpace)))
+        #expect(StickerImportError.server(code: "rate_limited", retryable: true, retryAfter: 60).isRateLimit)
+        #expect(!StickerImportError.server(code: "upstream_unavailable", retryable: true, retryAfter: 2).isRateLimit)
     }
 
     @Test func cancellationDoesNotPublishAndCanResumeWithoutStaleLease() async throws {
