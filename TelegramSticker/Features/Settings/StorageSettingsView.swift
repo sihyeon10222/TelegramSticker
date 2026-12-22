@@ -7,7 +7,7 @@ struct StorageSettingsView: View {
     @State private var disposable: Int64 = 0
     @State private var busy = true
     @State private var clearing = false
-    @State private var optimization = false
+    @State private var optimization: OptimizationRequest?
     @State private var message: String?
     @State private var confirmDataDelete = false
     private var jobs: URL { FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("ImportJobs") }
@@ -50,12 +50,14 @@ struct StorageSettingsView: View {
                 .layoutPriority(1)
             }
             Spacer(minLength: 0)
-            Button("스티커 용량 최적화") { optimization = true }
+            Button("스티커 용량 최적화") { optimization = OptimizationRequest() }
                 .appGlassButton().fixedSize(horizontal: true, vertical: false)
                 .disabled(clearing || (installed == 0 && OptimizationCenter.shared.current == nil))
                 .accessibilityIdentifier("optimizeStorage")
         }
-        .sheet(isPresented: $optimization) { OptimizationView(request: OptimizationRequest()) }
+        // One request per tap. A request made here would start a new session, and with it a
+        // new update of this view, every time the sheet's content is evaluated.
+        .sheet(item: $optimization) { OptimizationView(request: $0) }
         // Measuring walks every installed file. Repeat it only while work changes the sizes.
         .task(id: "\(ImportActivity.shared.libraryChangeID)-\(ImportActivity.shared.count)") {
             await refresh()
