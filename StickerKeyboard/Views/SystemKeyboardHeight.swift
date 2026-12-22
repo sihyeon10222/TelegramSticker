@@ -1,0 +1,40 @@
+import CoreGraphics
+
+/// The height to request so that this keyboard is exactly as tall as the system letter
+/// keyboards, and the host's text field does not move when the user switches between them.
+///
+/// Extensions cannot ask for that height and are not told how tall the previous keyboard was.
+/// The values are the keyboard frames iOS 27.3 reports to apps, minus the strip that UIKit
+/// adds to an extension itself (globe and dictation keys, rounded top).
+nonisolated enum SystemKeyboardHeight {
+    private struct Metrics {
+        /// Height without the suggestion bar, and the height of that bar.
+        let letters: CGFloat, suggestions: CGFloat
+    }
+
+    /// - Parameter suggestions: whether the system keyboard shows its suggestion bar.
+    static func requested(screen: CGSize, landscape: Bool, pad: Bool, suggestions: Bool) -> CGFloat {
+        let width = min(screen.width, screen.height), height = max(screen.width, screen.height)
+        if pad { // The shortcut bar stays, whatever the field asks for.
+            return width >= 1000 ? (landscape ? 423 : 328) : (landscape ? 353 : 265)
+        }
+        let metrics = phone(width: width, height: height, landscape: landscape)
+        return metrics.letters + (suggestions ? metrics.suggestions : 0)
+    }
+
+    private static func phone(width: CGFloat, height: CGFloat, landscape: Bool) -> Metrics {
+        switch height / width {
+        case ..<1.6: // iPhone Duo: inner screen when wide, outer screen otherwise
+            if width >= 600 {
+                landscape ? Metrics(letters: 204, suggestions: 37) : Metrics(letters: 236, suggestions: 39)
+            } else {
+                landscape ? Metrics(letters: 170, suggestions: 37) : Metrics(letters: 228, suggestions: 39)
+            }
+        case ..<1.9: // Home button
+            landscape ? Metrics(letters: 162, suggestions: 44) : Metrics(letters: 216, suggestions: 27)
+        default:
+            if landscape { Metrics(letters: width < 390 ? 167 : 160, suggestions: 44) }
+            else { Metrics(letters: width < 390 ? 218 : width < 414 ? 209 : 228, suggestions: 27) }
+        }
+    }
+}

@@ -466,13 +466,11 @@ final class KeyboardViewController: UIInputViewController,
             ?? (screenSize.width > screenSize.height)
         let idiom = traitCollection.userInterfaceIdiom == .unspecified
             ? UIDevice.current.userInterfaceIdiom : traitCollection.userInterfaceIdiom
-        guard idiom == .pad else {
-            return accessible ? 380 : (landscape ? 200 : 240)
-        }
-        let largePad = min(screenSize.width, screenSize.height) >= 1000
-        let height: CGFloat = largePad
-            ? (landscape ? 458 : 398)
-            : (landscape ? 352 : 398)
+        // The system keyboard drops its suggestion bar only when a field turns off both.
+        let proxy = textDocumentProxy
+        let suggestions = proxy.autocorrectionType != .no || proxy.spellCheckingType != .no
+        let height = SystemKeyboardHeight.requested(screen: screenSize, landscape: landscape,
+                                                    pad: idiom == .pad, suggestions: suggestions)
         return accessible ? max(380, height) : height
     }
 
