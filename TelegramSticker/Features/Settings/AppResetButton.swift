@@ -49,6 +49,9 @@ struct AppResetButton: View {
                 let group = UserDefaults(suiteName: LibraryReader.appGroup)
                 group?.removePersistentDomain(forName: LibraryReader.appGroup)
                 group?.set(UUID().uuidString, forKey: "appResetEpoch")
+                #if targetEnvironment(macCatalyst)
+                MacDesktopCoordinator.shared.resetPreferences()
+                #endif
                 ImportActivity.shared.libraryChangeID += 1
                 UserDefaults.standard.set(false, forKey: LibraryChangeJournal.enabledKey)
                 UserDefaults.standard.set(false, forKey: "hasCompletedOnboarding")

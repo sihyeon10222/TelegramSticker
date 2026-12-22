@@ -31,7 +31,7 @@ private final class PickerPanel: NSPanel {
 
 @MainActor
 @objc(StickerBridgeDesktopPlugin)
-final class DesktopPlugin: NSObject, DesktopPluginProtocol, NSWindowDelegate {
+final class DesktopPlugin: NSObject, DesktopPluginProtocol, NSWindowDelegate, NSMenuDelegate {
     private var snapshot: (() -> [NSDictionary])?
     private var copySticker: ((String) -> String?)?
     private var openManagement: (() -> Void)?
@@ -65,7 +65,8 @@ final class DesktopPlugin: NSObject, DesktopPluginProtocol, NSWindowDelegate {
         item.setPropertyList([file.path], forType: NSPasteboard.PasteboardType("NSFilenamesPboardType"))
         item.setData(data, forType: NSPasteboard.PasteboardType("com.compuserve.gif"))
         let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
+        // Match the PNG path: stickers stay on this Mac's clipboard.
+        pasteboard.prepareForNewContents(with: .currentHostOnly)
         guard pasteboard.writeObjects([item]) else {
             try? fm.removeItem(at: file)
             throw CocoaError(.fileWriteUnknown)
@@ -85,6 +86,8 @@ final class DesktopPlugin: NSObject, DesktopPluginProtocol, NSWindowDelegate {
     func start(snapshot: @escaping () -> [NSDictionary], copy: @escaping (String) -> String?, openManagement: @escaping () -> Void) {
         self.snapshot = snapshot; self.copySticker = copy; self.openManagement = openManagement
         NSApp.setActivationPolicy(.accessory)
+        // Without a window macOS may quit the app, and with it the shortcut and menu bar item.
+        ProcessInfo.processInfo.disableAutomaticTermination("Sticker shortcut and menu bar item")
         defaults.register(defaults: ["mac.menuVisible": true])
         registerHotKey()
         updateMenu()
@@ -93,11 +96,14 @@ final class DesktopPlugin: NSObject, DesktopPluginProtocol, NSWindowDelegate {
             setLoginEnabled(true)
         }
         let login = isLoginLaunch
+        // Only the windows opened by the login launch itself stay hidden. A link file or
+        // notification opened later must show its window.
+        let hidesWindowsUntil = Date().addingTimeInterval(10)
         // UIKit owns management windows; never replace its application delegate.
         observers.append(NotificationCenter.default.addObserver(forName: NSWindow.didBecomeMainNotification, object: nil, queue: .main) { [weak self] note in
             MainActor.assumeIsolated {
                 guard let self, let window = note.object as? NSWindow, !(window is NSPanel), login,
-                      !self.managementRequested else { return }
+                      Date() < hidesWindowsUntil, !self.managementRequested else { return }
                 window.orderOut(nil)
             }
         })
@@ -156,7 +162,13 @@ final class DesktopPlugin: NSObject, DesktopPluginProtocol, NSWindowDelegate {
         add("로그인 시 실행", #selector(toggleLogin), checked: SMAppService.mainApp.status == .enabled || SMAppService.mainApp.status == .requiresApproval)
         add("메뉴 막대 아이콘 표시", #selector(toggleMenu), checked: visible)
         add("종료", #selector(quit))
+        menu.delegate = self
         statusItem?.menu = menu
+    }
+    /// Login items can also be changed in System Settings while the menu is closed.
+    func menuWillOpen(_ menu: NSMenu) {
+        menu.items.first { $0.action == #selector(toggleLogin) }?.state =
+            [.enabled, .requiresApproval].contains(SMAppService.mainApp.status) ? .on : .off
     }
     @objc private func pick() { togglePicker() }
     @objc private func manage() { showManagement() }
@@ -182,7 +194,7 @@ final class DesktopPlugin: NSObject, DesktopPluginProtocol, NSWindowDelegate {
         field.isBezeled = true
         alert.accessoryView = field
         alert.buttons.first?.isEnabled = false
-        field.changed = { alert.buttons.first?.isEnabled = true }
+        field.changed = { [weak alert] in alert?.buttons.first?.isEnabled = true }
         alert.window.initialFirstResponder = field
         guard alert.runModal() == .alertFirstButtonReturn, let candidate = field.candidate else { return }
         var replacement: EventHotKeyRef?
@@ -212,15 +224,25 @@ final class DesktopPlugin: NSObject, DesktopPluginProtocol, NSWindowDelegate {
         let registered = RegisterEventHotKey(UInt32(defaults.object(forKey: "mac.shortcutKeyCode") as? Int ?? kVK_ANSI_S), UInt32(defaults.object(forKey: "mac.shortcutModifiers") as? Int ?? (optionKey | shiftKey)), EventHotKeyID(signature: 0x53425354, id: 1), GetApplicationEventTarget(), 0, &hotKey)
         hotKeyError = installed == noErr && registered == noErr ? "" : "\(shortcutLabel) 단축키를 등록하지 못했어요. 다른 조합을 지정해 주세요."
     }
+    func resetPreferences() {
+        dismiss()
+        if let hotKey { UnregisterEventHotKey(hotKey); self.hotKey = nil }
+        registerHotKey()
+        updateMenu()
+        panel?.close(); panel = nil; pickerContent = nil
+        pendingSnapshot = pickerSnapshot
+    }
     private var hasLoadedSnapshot = false
+    private var snapshotComplete = true
     private var libraryStatus: String? = "스티커를 불러오는 중…"
     private var pendingSnapshot: [NSDictionary]?
     private var snapshotUpdate: Task<Void, Never>?
     private var snapshotUpdateID = UUID()
 
-    func updateSnapshot(_ snapshot: [NSDictionary]) {
-        let changed = !hasLoadedSnapshot || !(snapshot as NSArray).isEqual(to: pickerSnapshot)
+    func updateSnapshot(_ snapshot: [NSDictionary], complete: Bool) {
+        let changed = !hasLoadedSnapshot || complete != snapshotComplete || !(snapshot as NSArray).isEqual(to: pickerSnapshot)
         hasLoadedSnapshot = true
+        snapshotComplete = complete
         guard changed else { return }
         if pickerSnapshot.first?["cacheGeneration"] as? String != snapshot.first?["cacheGeneration"] as? String {
             PickerMediaButton.clearPosterCache()
@@ -249,7 +271,7 @@ final class DesktopPlugin: NSObject, DesktopPluginProtocol, NSWindowDelegate {
             }
             guard let pending = self.pendingSnapshot else { return }
             self.pendingSnapshot = nil
-            self.pickerContent?.replacePacks(pending.compactMap(PickerPack.init))
+            self.pickerContent?.replacePacks(pending.compactMap(PickerPack.init), prune: self.snapshotComplete)
             self.pickerContent?.setLibraryStatus(self.libraryStatus)
         }
     }
@@ -262,8 +284,10 @@ final class DesktopPlugin: NSObject, DesktopPluginProtocol, NSWindowDelegate {
             pendingSnapshot = nil
         } else if let pending = pendingSnapshot {
             pendingSnapshot = nil
-            pickerContent?.replacePacks(pending.compactMap(PickerPack.init))
+            pickerContent?.replacePacks(pending.compactMap(PickerPack.init), prune: snapshotComplete)
         }
+        // The panel is reused. Its display may have been disconnected since it was hidden.
+        panel?.setFrame(restoredPickerFrame(), display: false)
         guard let panel else { return }
         pickerContent?.setLibraryStatus(libraryStatus)
         pickerContent?.resumePreviews()
@@ -273,7 +297,7 @@ final class DesktopPlugin: NSObject, DesktopPluginProtocol, NSWindowDelegate {
     }
 
     private func buildPicker(packs: [PickerPack]) {
-        let model = PickerModel(packs: packs, defaults: defaults, allowPruning: hasLoadedSnapshot)
+        let model = PickerModel(packs: packs, defaults: defaults, allowPruning: hasLoadedSnapshot && snapshotComplete)
         // Keep the compact tab row inside the content hit-testing area, without an overlaid titlebar.
         let panel = PickerPanel(contentRect: NSRect(x: 0, y: 0, width: 520, height: 360), styleMask: [.borderless, .resizable, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.isFloatingPanel = true; panel.level = .floating
@@ -417,13 +441,15 @@ private final class PickerModel {
         let previous = defaults.string(forKey: "mac.lastPack") ?? "all"
         selected = !allowPruning || choices.contains(previous) ? previous : "all"
     }
-    func replacePacks(_ packs: [PickerPack]) {
+    func replacePacks(_ packs: [PickerPack], prune: Bool) {
         self.packs = packs
         libraryLoaded = true
-        applyPackOrder(prune: true)
-        let available = Set(packs.flatMap(\.stickers).map(\.id))
-        recent = recent.filter { available.contains($0) }
-        defaults.set(recent, forKey: "mac.recentStickers")
+        applyPackOrder(prune: prune)
+        if prune {
+            let available = Set(packs.flatMap(\.stickers).map(\.id))
+            recent = recent.filter { available.contains($0) }
+            defaults.set(recent, forKey: "mac.recentStickers")
+        }
         if !choices.contains(selected) { selected = "all" }
     }
 
@@ -437,7 +463,8 @@ private final class PickerModel {
     }
     func record(_ id: String) {
         recent.removeAll { $0 == id }; recent.insert(id, at: 0)
-        defaults.set(Array(recent.prefix(24)), forKey: "mac.recentStickers")
+        recent = Array(recent.prefix(24))
+        defaults.set(recent, forKey: "mac.recentStickers")
     }
     func clearRecent() {
         recent = []
@@ -628,12 +655,12 @@ private final class PickerContentView: NSView, NSMenuDelegate {
 
     func setLibraryStatus(_ text: String?) { model.message = text }
 
-    func replacePacks(_ packs: [PickerPack]) {
+    func replacePacks(_ packs: [PickerPack], prune: Bool) {
         interruptSettlement()
         current.stopPreviews()
         current.removeFromSuperview()
         incoming?.stopPreviews(); incoming?.removeFromSuperview(); incoming = nil; incomingID = nil
-        model.replacePacks(packs)
+        model.replacePacks(packs, prune: prune)
         for view in tabs.arrangedSubviews { tabs.removeArrangedSubview(view); view.removeFromSuperview() }
         current = makePage(id: model.selected)
         viewport.addSubview(current)
@@ -642,7 +669,26 @@ private final class PickerContentView: NSView, NSMenuDelegate {
     }
 
     func suspendPreviews() {
+        let destination = tabDestination
         interruptSettlement()
+        // Closing mid-gesture delivers no end event. Unfinished state would keep the
+        // next opening misplaced and block library updates.
+        if dragging {
+            incoming?.stopPreviews(); incoming?.removeFromSuperview()
+            incoming = nil; incomingID = nil
+            current.frame = viewport.bounds
+            dragging = false; dragConsumed = 0
+        }
+        pinching = false
+        // A tab click passes through the packs in between; keep the one that was clicked.
+        if let destination, destination != model.selected, model.choices.contains(destination) {
+            current.stopPreviews(); current.removeFromSuperview()
+            model.selected = destination
+            current = makePage(id: destination)
+            viewport.addSubview(current)
+            updateTabs()
+            needsLayout = true
+        }
         current.saveScrollPosition()
         current.setZooming(true)
         tabs.arrangedSubviews.forEach { ($0 as? PickerMediaButton)?.setPlaybackSuspended(true) }
@@ -783,6 +829,8 @@ private final class PickerContentView: NSView, NSMenuDelegate {
         incoming!.layoutSubtreeIfNeeded(); incoming!.updatePreviews()
         settle(commit: true, duration: viaTab ? 0.18 : nil)
     }
+    /// Set only while a tab click still has packs to pass before its target.
+    private var tabDestination: String?
     private func advanceTabSelection(to id: String, duration: TimeInterval) {
         guard let old = model.choices.firstIndex(of: model.selected),
               let new = model.choices.firstIndex(of: id), old != new,
@@ -790,12 +838,14 @@ private final class PickerContentView: NSView, NSMenuDelegate {
         current.setZooming(true)
         incoming?.setZooming(true)
         let last = abs(new - old) == 1
+        tabDestination = last ? nil : id
         settle(commit: true, duration: last ? 0.14 : duration, continuation: last ? nil : { [weak self] in
             self?.advanceTabSelection(to: id, duration: duration)
         })
     }
     private func interruptSettlement() {
         guard settling else { return }
+        tabDestination = nil
         transitionToken += 1
         current.layer?.removeAllAnimations()
         incoming?.layer?.removeAllAnimations()
@@ -1486,12 +1536,32 @@ private final class ShortcutRecorder: NSTextField {
     override func keyDown(with event: NSEvent) {
         if !capture(event) { super.keyDown(with: event) }
     }
+    /// The active input source would label S as "ㄴ", and function or arrow keys as invisible characters.
+    private static func keyName(_ event: NSEvent) -> String? {
+        let named: [Int: String] = [kVK_Space: "Space", kVK_LeftArrow: "←", kVK_RightArrow: "→", kVK_UpArrow: "↑", kVK_DownArrow: "↓",
+            kVK_Delete: "⌫", kVK_ForwardDelete: "⌦", kVK_Home: "↖", kVK_End: "↘", kVK_PageUp: "⇞", kVK_PageDown: "⇟",
+            kVK_F1: "F1", kVK_F2: "F2", kVK_F3: "F3", kVK_F4: "F4", kVK_F5: "F5", kVK_F6: "F6", kVK_F7: "F7", kVK_F8: "F8",
+            kVK_F9: "F9", kVK_F10: "F10", kVK_F11: "F11", kVK_F12: "F12"]
+        if let name = named[Int(event.keyCode)] { return name }
+        if let source = TISCopyCurrentASCIICapableKeyboardLayoutInputSource()?.takeRetainedValue(),
+           let property = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) {
+            let data = Unmanaged<CFData>.fromOpaque(property).takeUnretainedValue() as Data
+            var deadKeys: UInt32 = 0, length = 0, characters = [UniChar](repeating: 0, count: 4)
+            let status = data.withUnsafeBytes { bytes -> OSStatus in
+                guard let layout = bytes.bindMemory(to: UCKeyboardLayout.self).baseAddress else { return OSStatus(paramErr) }
+                return UCKeyTranslate(layout, event.keyCode, UInt16(kUCKeyActionDisplay), 0, UInt32(LMGetKbdType()),
+                    OptionBits(kUCKeyTranslateNoDeadKeysBit), &deadKeys, characters.count, &length, &characters)
+            }
+            if status == noErr, length > 0 { return String(utf16CodeUnits: characters, count: length).uppercased() }
+        }
+        return event.characters(byApplyingModifiers: [])?.uppercased()
+    }
     private func capture(_ event: NSEvent) -> Bool {
         if event.keyCode == 53 { NSApp.abortModal(); return true }
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         guard !flags.intersection([.command, .option, .control]).isEmpty,
               ![36, 48, 76].contains(event.keyCode),
-              let key = event.characters(byApplyingModifiers: [])?.uppercased(), !key.isEmpty else { return false }
+              let key = Self.keyName(event), !key.isEmpty else { return false }
         var modifiers: UInt32 = 0
         var label = ""
         if flags.contains(.control) { modifiers |= UInt32(controlKey); label += "⌃" }
@@ -1499,7 +1569,7 @@ private final class ShortcutRecorder: NSTextField {
         if flags.contains(.shift) { modifiers |= UInt32(shiftKey); label += "⇧" }
         if flags.contains(.command) { modifiers |= UInt32(cmdKey); label += "⌘" }
         candidate = (UInt32(event.keyCode), modifiers)
-        stringValue = label + (event.keyCode == 49 ? "Space" : key)
+        stringValue = label + key
         changed?()
         return true
     }

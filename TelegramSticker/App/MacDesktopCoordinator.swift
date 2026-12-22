@@ -13,6 +13,7 @@ final class MacDesktopCoordinator {
     private var snapshotGeneration: String?
     private var snapshotWarnings: [String] = []
     private var cachedSnapshot: [NSDictionary] = []
+    var managementPending = false
 
     func start() {
         guard plugin == nil, let url = Bundle.main.builtInPlugInsURL?.appendingPathComponent("StickerBridgeDesktop.bundle"),
@@ -29,6 +30,8 @@ final class MacDesktopCoordinator {
         }, openManagement: {
             DispatchQueue.main.async {
                 let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+                // A new window does not exist yet and would miss the notification.
+                MacDesktopCoordinator.shared.managementPending = scene == nil
                 UIApplication.shared.requestSceneSessionActivation(scene?.session, userActivity: nil, options: nil)
                 NotificationCenter.default.post(name: .macOpenManagement, object: nil)
             }
@@ -71,7 +74,7 @@ final class MacDesktopCoordinator {
                 snapshotRevision = snapshot.revision
                 snapshotGeneration = snapshot.cacheGeneration
                 snapshotWarnings = snapshot.warnings
-                plugin?.updateSnapshot(prepared.values)
+                plugin?.updateSnapshot(prepared.values, complete: snapshot.warnings.isEmpty)
                 plugin?.setLibraryStatus(snapshot.warnings.first)
             } catch {
                 plugin?.setLibraryStatus("공유 목록을 갱신하지 못했어요. 메인 앱에서 확인해 주세요.")
@@ -88,6 +91,7 @@ final class MacDesktopCoordinator {
     func togglePicker() { plugin?.togglePicker() }
     var settings: NSDictionary { plugin?.settings() ?? ["error": "맥 백그라운드 모듈을 불러오지 못했어요."] }
     func recordShortcut() { plugin?.recordShortcut() }
+    func resetPreferences() { plugin?.resetPreferences() }
     func setLogin(_ enabled: Bool) { plugin?.setLoginEnabled(enabled) }
     func setMenu(_ visible: Bool) { plugin?.setMenuVisible(visible) }
 }
@@ -117,6 +121,7 @@ struct MacDesktopSettings: View {
             if let message = values["error"] as? String, !message.isEmpty { Text(message).foregroundStyle(.orange) }
         }
         .onAppear { reload() }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in reload() }
     }
     private func reload() { values = MacDesktopCoordinator.shared.settings }
 }
