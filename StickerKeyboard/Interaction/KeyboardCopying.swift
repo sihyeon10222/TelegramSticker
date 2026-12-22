@@ -1,22 +1,24 @@
 import UIKit
-import os
 
 extension KeyboardViewController {
-    func copySticker(_ sticker: Sticker, asPNG: Bool = false) {
+    /// - Parameter retriesMissingFile: look for a newer revision when the file is gone.
+    func copySticker(_ sticker: Sticker, asPNG: Bool, retriesMissingFile: Bool = true) {
         cancelPendingCopy()
-        guard hasFullAccess else { performCopy(sticker, asPNG: asPNG); return }
-        if !asPNG, let url = sticker.animationURL,
-           (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0 > 8 * 1024 * 1024 {
-            // Release regenerable frames before a large clipboard transfer; this is not a size limit.
-            playbackSuspensions.insert(.copying); updatePlaybackState(); images.removeAll()
-            copyTask = Task { [weak self] in
-                await GIFFrameDecoder.shared.clear(); await StickerThumbnailDecoder.shared.clear()
-                guard let self, !Task.isCancelled else { return }
-                self.performCopy(sticker, asPNG: asPNG)
-                self.copyTask = nil
-                self.playbackSuspensions.remove(.copying); self.updatePlaybackState()
-            }
-        } else { performCopy(sticker, asPNG: asPNG) }
+        guard hasFullAccess, !asPNG, let url = sticker.animationURL,
+              (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0 > 8 * 1024 * 1024 else {
+            performCopy(sticker, asPNG: asPNG, retriesMissingFile: retriesMissingFile)
+            return
+        }
+        // Release regenerable frames before a large clipboard transfer; this is not a size limit.
+        playbackSuspensions.insert(.copying); updatePlaybackState()
+        let freed = StickerImages.freeMemory()
+        copyTask = Task { [weak self] in
+            await freed.value
+            guard let self, !Task.isCancelled else { return }
+            self.copyTask = nil
+            self.performCopy(sticker, asPNG: asPNG, retriesMissingFile: retriesMissingFile)
+            self.playbackSuspensions.remove(.copying); self.updatePlaybackState()
+        }
     }
 
     /// A cancelled transfer never reaches its own cleanup, so the caller that
@@ -27,26 +29,38 @@ extension KeyboardViewController {
         if playbackSuspensions.remove(.copying) != nil { updatePlaybackState() }
     }
 
-    func performCopy(_ sticker: Sticker, asPNG: Bool = false) {
+    private func performCopy(_ sticker: Sticker, asPNG: Bool, retriesMissingFile: Bool) {
         let result = copier.copy(sticker, isAllowed: hasFullAccess, asPNG: asPNG)
-        // Errors stay visible until the user chooses another action; ordinary feedback costs no layout space.
-        guard result == .copied else {
-            self.showMessage(result.message, persistent: true)
-            if result == .fileUnavailable || result == .invalidPNG { reloadLibrary(preservingStatus: result.message) }
-            return
+        switch result {
+        case .copied: acknowledgeCopy(of: sticker)
+        case .fileUnavailable where retriesMissingFile: copyCurrentRevision(of: sticker, asPNG: asPNG)
+        default:
+            // Errors stay visible until the user chooses another action; ordinary feedback costs no layout space.
+            showMessage(result.message, persistent: true)
+            if result != .fullAccessRequired { reloadLibrary() }
         }
+    }
+
+    private func acknowledgeCopy(of sticker: Sticker) {
         state.recordCopy(sticker.id)
         if state.selection == .recent {
             // The copied sticker moves to the front in place.
-            if KeyboardMotion.travels { renderSelection(animated: true) } else { applySelection() }
+            applySelection(animated: KeyboardMotion.travels)
+        } else {
+            pager.current.markCopied(sticker.id)
+            updateMenus()
         }
-        else {
-            // Copying must not rebuild the grid under a pending scroll gesture.
-            for cell in collectionView.visibleCells.compactMap({ $0 as? StickerCell }) {
-                cell.setCopied(cell.accessibilityIdentifier == "keyboardSticker." + sticker.id)
-            }
-            moreButton.menu = manageMenu()
+        toast.show("✓ 복사됨 · 채팅창에서 붙여넣기", color: .label, persistent: false)
+    }
+
+    /// The app may have replaced the pack since this list was read. Sticker IDs stay the same.
+    private func copyCurrentRevision(of sticker: Sticker, asPNG: Bool) {
+        copyTask = Task { [weak self, known = state.libraryForReload] in
+            let library = try? await LibrarySnapshotLoader.shared.loadShared(reusing: known)
+            guard let self, !Task.isCancelled else { return }
+            self.copyTask = nil
+            self.copySticker(library?.byStickerID[sticker.id] ?? sticker, asPNG: asPNG, retriesMissingFile: false)
+            self.reloadLibrary()
         }
-        showMessage("✓ 복사됨 · 채팅창에서 붙여넣기", copied: true)
     }
 }

@@ -1,83 +1,10 @@
 import UIKit
-import ImageIO
 
-nonisolated struct GIFTimeline: Sendable {
-    let ends: [Double]
-    let loops: Int
-    var duration: Double { ends.last ?? 0 }
-    func frame(at elapsed: Double) -> Int {
-        guard duration > 0 else { return 0 }
-        if loops > 0, elapsed >= duration * Double(loops + 1) { return ends.count - 1 }
-        let time = elapsed.truncatingRemainder(dividingBy: duration)
-        return ends.firstIndex { $0 > time } ?? ends.count - 1
-    }
-}
-
-/// One serial decoder, bounded decoded-frame cache. No array of decoded animation frames.
-actor GIFFrameDecoder {
-    static let shared = GIFFrameDecoder()
-    /// An iPad keyboard shows up to 75 animated cells at once. Every visible file must
-    /// stay open: reopening one revalidates all of its frames, on every tick.
-    private static let maximumSources = 96
-    private var sources: [URL: (source: CGImageSource, lastUse: UInt64)] = [:]
-    private var useCounter: UInt64 = 0
-    private let frames = NSCache<NSString, CGImage>()
-    /// Useful for a handful of short clips only. A full grid evicts each frame before it
-    /// repeats, so a larger limit just takes memory from the keyboard extension.
-    init() { frames.totalCostLimit = 4 * 1024 * 1024 }
-    private func source(_ url: URL) -> CGImageSource? {
-        useCounter += 1
-        if let existing = sources[url]?.source {
-            sources[url]?.lastUse = useCounter
-            return existing
-        }
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
-              (2...300).contains(CGImageSourceGetCount(source)),
-              CGImageSourceGetStatus(source) == .statusComplete else { return nil }
-        for i in 0..<CGImageSourceGetCount(source) {
-            guard let p = CGImageSourceCopyPropertiesAtIndex(source, i, nil) as? [CFString: Any],
-                  let w = p[kCGImagePropertyPixelWidth] as? Int, let h = p[kCGImagePropertyPixelHeight] as? Int,
-                  (1...512).contains(w), (1...512).contains(h) else { return nil }
-        }
-        if sources.count >= Self.maximumSources, let oldest = sources.min(by: { $0.value.lastUse < $1.value.lastUse })?.key {
-            sources[oldest] = nil
-        }
-        sources[url] = (source, useCounter)
-        return source
-    }
-    func timeline(_ url: URL) -> GIFTimeline? {
-        guard let source = source(url) else { return nil }
-        var ends: [Double] = [], time = 0.0
-        for i in 0..<CGImageSourceGetCount(source) {
-            let props = CGImageSourceCopyPropertiesAtIndex(source, i, nil) as? [CFString: Any]
-            let gif = props?[kCGImagePropertyGIFDictionary] as? [CFString: Any]
-            let delay = (gif?[kCGImagePropertyGIFUnclampedDelayTime] as? Double) ?? (gif?[kCGImagePropertyGIFDelayTime] as? Double) ?? 0.1
-            guard delay.isFinite, delay >= 0.01, delay <= 10.2 else { return nil }
-            time += delay; ends.append(time)
-        }
-        guard time <= 10.2 else { return nil }
-        let props = CGImageSourceCopyProperties(source, nil) as? [CFString: Any]
-        let loops = (props?[kCGImagePropertyGIFDictionary] as? [CFString: Any])?[kCGImagePropertyGIFLoopCount] as? Int ?? 0
-        return GIFTimeline(ends: ends, loops: loops)
-    }
-    func frame(_ url: URL, index: Int, pixels: Int) -> CGImage? {
-        guard !Task.isCancelled else { return nil }
-        let key = "\(url.path):\(index):\(pixels)" as NSString
-        if let image = frames.object(forKey: key) { return image }
-        guard let source = source(url), index < CGImageSourceGetCount(source), let image = CGImageSourceCreateThumbnailAtIndex(source, index, [
-            kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: pixels,
-            kCGImageSourceShouldCache: false, kCGImageSourceShouldCacheImmediately: true
-        ] as CFDictionary) else { return nil }
-        frames.setObject(image, forKey: key, cost: image.bytesPerRow * image.height)
-        return image
-    }
-    func clear() { frames.removeAllObjects(); sources.removeAll() }
-}
-
+/// Plays one GIF while it is visible. The poster stays until the first frame is decoded.
 @MainActor
 final class GIFPlaybackView: UIImageView {
     private var url: URL?
-    private var timeline: GIFTimeline?
+    private var file: GIFFile?
     private var started = CACurrentMediaTime()
     private var shown = -1
     private var task: Task<Void, Never>?
@@ -94,7 +21,7 @@ final class GIFPlaybackView: UIImageView {
         self.repeatForever = repeatForever
         // willDisplay can run again for an unchanged cell during host transitions.
         // Keep the current decoded frame and timeline instead of flashing the poster.
-        if let url, self.url == url, self.pixels == pixels, timeline != nil || task != nil {
+        if let url, self.url == url, self.pixels == pixels, file != nil || task != nil {
             if shown < 0, image == nil, let poster { image = poster }
             return
         }
@@ -102,24 +29,33 @@ final class GIFPlaybackView: UIImageView {
         guard let url else { return }
         let generation = generation
         task = Task { [weak self] in
-            let timeline = await GIFFrameDecoder.shared.timeline(url)
+            let file = await GIFFrameDecoder.shared.open(url)
             guard let self, !Task.isCancelled, self.generation == generation else { return }
-            self.timeline = timeline; self.task = nil
-            if self.window != nil {
+            self.file = file; self.task = nil
+            if file != nil, self.window != nil {
                 GIFPlaybackClock.shared.add(self)
                 self.tick(CACurrentMediaTime())
             }
         }
     }
+    /// Fills an empty view. A frame that is already shown stays.
     func setPoster(_ poster: UIImage?) { if shown < 0, image == nil { image = poster } }
+    /// Swaps in a sharper poster while no frame is shown yet.
+    func replacePoster(_ poster: UIImage) { if shown < 0 { image = poster } }
     func stop() {
-        generation = UUID(); task?.cancel(); task = nil; timeline = nil; url = nil; shown = -1; failedFrames = 0
+        generation = UUID(); task?.cancel(); task = nil; url = nil; shown = -1; failedFrames = 0
+        release()
+    }
+    private func release() {
         GIFPlaybackClock.shared.remove(self)
+        guard let file else { return }
+        self.file = nil
+        Task { await GIFFrameDecoder.shared.retire(file) }
     }
     override func didMoveToWindow() {
         super.didMoveToWindow()
         if window == nil { GIFPlaybackClock.shared.remove(self) }
-        else if timeline != nil {
+        else if file != nil {
             GIFPlaybackClock.shared.add(self)
             tick(CACurrentMediaTime())
         }
@@ -149,21 +85,22 @@ final class GIFPlaybackView: UIImageView {
 
     fileprivate func tick(_ time: Double) {
         guard !playbackPaused, isPlaybackVisible,
-              let url, let timeline, task == nil else { return }
+              let file, task == nil else { return }
+        let timeline = file.timeline
         let elapsed = max(0, time - started)
         let playbackTime = repeatForever && timeline.duration > 0 ? elapsed.truncatingRemainder(dividingBy: timeline.duration) : elapsed
         let index = UIAccessibility.isReduceMotionEnabled ? 0 : timeline.frame(at: playbackTime)
         guard index != shown else { return }
         let generation = generation, pixels = pixels
         task = Task { [weak self] in
-            let frame = await GIFFrameDecoder.shared.frame(url, index: index, pixels: pixels)
+            let frame = await GIFFrameDecoder.shared.frame(of: file, index: index, pixels: pixels)
             guard let self, !Task.isCancelled, self.generation == generation else { return }
             self.task = nil
             if let frame { self.image = UIImage(cgImage: frame); self.shown = index; self.failedFrames = 0; return }
             // The pack was replaced or removed while visible. Keep the last frame
-            // instead of reopening a missing file on every tick.
+            // instead of reading a broken file on every tick.
             self.failedFrames += 1
-            if self.failedFrames >= 3 { self.timeline = nil; GIFPlaybackClock.shared.remove(self) }
+            if self.failedFrames >= 3 { self.release() }
         }
     }
 }

@@ -170,12 +170,13 @@ struct AnimationCapabilityTests {
         let source = try #require(CGImageSourceCreateWithURL(small as CFURL, nil))
         #expect(CGImageSourceGetCount(source) == 15)
         #expect(abs(gifDuration(source) - 1) < 0.02)
-        let timeline = try #require(await GIFFrameDecoder.shared.timeline(small))
+        let file = try #require(await GIFFrameDecoder.shared.open(small))
+        let timeline = file.timeline
         #expect(timeline.frame(at: 0) == 0)
         #expect(timeline.frame(at: 0.5) > 0)
         #expect(timeline.frame(at: 1.01) == 0)
-        let frame = try #require(await GIFFrameDecoder.shared.frame(small, index: 10, pixels: 96))
-        #expect(frame.width <= 96 && frame.height <= 96)
+        let frame = try #require(await GIFFrameDecoder.shared.frame(of: file, index: 10, pixels: 160))
+        #expect(frame.width <= 160 && frame.height <= 160)
         await GIFFrameDecoder.shared.clear()
     }
 

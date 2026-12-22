@@ -38,65 +38,41 @@ extension LibraryWriter {
     func optimizeStorage(packIDs: Set<String>? = nil, stickerIDs: Set<String>? = nil, progress: @Sendable (Int, Int) -> Void = { _, _ in }) throws -> StorageOptimizationResult {
         let snapshot = try reader.snapshot()
         guard snapshot.warnings.isEmpty else { throw LibraryError.invalidIndex }
+        let packs = snapshot.packs.filter { packIDs?.contains($0.id) ?? true }
+        func isSelected(_ sticker: StickerRecord, in pack: PackManifestV1) -> Bool {
+            stickerIDs?.contains(pack.id + "." + sticker.id) ?? true
+        }
+        func selectedCount(_ pack: PackManifestV1) -> Int { pack.stickers.count { isSelected($0, in: pack) } }
+        let total = packs.reduce(0) { $0 + selectedCount($1) }
         var result = StorageOptimizationResult()
-        let packs = snapshot.packs.filter { packIDs == nil || packIDs!.contains($0.id) }
-        let total = packs.reduce(0) { sum, pack in sum + pack.stickers.filter { stickerIDs == nil || stickerIDs!.contains(pack.id + "." + $0.id) }.count }
         var completed = 0
         progress(0, total)
-        for pack in packs {
+        for pack in packs where !pack.stickers.isEmpty {
             try Task.checkCancellation()
-            guard !pack.stickers.isEmpty else { continue }
+            let packEnd = completed + selectedCount(pack)
+            // A pack that fails halfway still counts as processed.
+            defer { completed = packEnd; progress(completed, total) }
             let temporary = FileManager.default.temporaryDirectory.appendingPathComponent("StickerOptimization-" + UUID().uuidString)
             try FileManager.default.createDirectory(at: temporary, withIntermediateDirectories: true)
             defer { try? FileManager.default.removeItem(at: temporary) }
-            let packEnd = completed + pack.stickers.filter { stickerIDs == nil || stickerIDs!.contains(pack.id + "." + $0.id) }.count
-            defer { completed = packEnd; progress(completed, total) }
             do {
-                let oldDirectory = try reader.file("packs/\(pack.id)/\(pack.revision)")
-                let before = try StickerStorageOptimizer.bytes(oldDirectory)
-                var inputs: [LocalStickerInput] = []
-                var changed = false
-                for sticker in pack.stickers {
+                let inputs = try pack.stickers.map { sticker in
                     try Task.checkCancellation()
-                    let eligible = stickerIDs == nil || stickerIDs!.contains(pack.id + "." + sticker.id)
-                    defer { if eligible { completed += 1; progress(completed, total) } }
-                    try autoreleasepool {
-                    let oldPNG = try reader.file(sticker.pngPath)
-                    var png = oldPNG
-                    var gif = try sticker.animationPath.map { try reader.file($0) }
-                    let oldGIF = gif
-                    var quality = sticker.conversionQuality
-                    if eligible && quality?.hasPrefix(StickerStorageOptimizer.label) != true {
-                        let candidate = temporary.appendingPathComponent(sticker.id + ".png")
-                        try StickerStorageOptimizer.png(from: oldPNG, to: candidate, pixels: StickerStorageOptimizer.pixels)
-                        var smaller = false
-                        var keptOriginal = false
-                        if try StickerStorageOptimizer.bytes(candidate) < StickerStorageOptimizer.bytes(oldPNG) { png = candidate; smaller = true } else { keptOriginal = true }
-                        if let original = gif {
-                            let candidateGIF = temporary.appendingPathComponent(sticker.id + ".gif")
-                            try KeyboardPlaybackBuilder.build(from: original, to: candidateGIF, pixels: StickerStorageOptimizer.pixels, fps: StickerStorageOptimizer.fps)
-                            if try StickerStorageOptimizer.bytes(candidateGIF) < StickerStorageOptimizer.bytes(original) { gif = candidateGIF; smaller = true } else { keptOriginal = true }
-                        }
-                        if smaller { changed = true; quality = StickerStorageOptimizer.label + (keptOriginal ? " · 일부 원본 유지" : "") }
-                    }
-                    inputs.append(LocalStickerInput(id: sticker.id, name: sticker.name, url: png,
-                        sourceFormat: sticker.sourceFormat ?? "png", animationURL: gif, conversionQuality: quality,
-                        reusableFiles: png == oldPNG && gif == oldGIF && quality == sticker.conversionQuality
-                            ? ReusableStickerFiles(reader: reader, packID: pack.id, revision: pack.revision, record: sticker) : nil))
-                    }
+                    guard isSelected(sticker, in: pack) else { return try input(for: sticker, of: pack) }
+                    defer { completed += 1; progress(completed, total) }
+                    return try autoreleasepool { try optimizedInput(for: sticker, of: pack, temporary: temporary) }
                 }
-                guard changed else { continue }
+                // Every input still points at the installed files: nothing got smaller.
+                guard inputs.contains(where: { $0.reusableFiles == nil }) else { continue }
+                let before = try StickerStorageOptimizer.bytes(reader.file("packs/\(pack.id)/\(pack.revision)"))
                 try install(id: pack.id, title: pack.title, stickers: inputs, originalCount: pack.originalCount,
                     telegramName: pack.telegramName, pendingStickerIDs: pack.pendingStickerIDs,
                     replacingRevision: pack.revision, lastCheckedAt: pack.lastCheckedAt, maximumStoredBytes: before)
                 guard let current = try self.pack(id: pack.id) else { throw LibraryError.invalidIndex }
-                let after = try StickerStorageOptimizer.bytes(reader.file("packs/\(pack.id)/\(current.revision)"))
-                // Only the replaced revision is disposable; installed assets remain available offline.
                 result.optimizedPacks += 1
-                do {
-                    try FileManager.default.removeItem(at: oldDirectory)
-                    result.saved += max(0, before - after)
-                } catch {
+                if try removeUnreferencedRevisions(of: pack.id) == nil {
+                    result.saved += max(0, before - (try StickerStorageOptimizer.bytes(reader.file("packs/\(pack.id)/\(current.revision)"))))
+                } else {
                     result.failures.append("\(pack.title): 용량 최적화는 완료했지만 이전 파일을 정리하지 못했어요. 캐시 삭제로 다시 정리해 주세요.")
                 }
             } catch is CancellationError { throw CancellationError() }
@@ -104,5 +80,28 @@ extension LibraryWriter {
             catch { result.failures.append("\(pack.title): \(error.localizedDescription)") }
         }
         return result
+    }
+
+    /// The smaller of each installed and optimized file. Keeps the installed input when neither shrinks.
+    private func optimizedInput(for sticker: StickerRecord, of pack: PackManifestV1, temporary: URL) throws -> LocalStickerInput {
+        let installed = try input(for: sticker, of: pack)
+        guard sticker.conversionQuality?.hasPrefix(StickerStorageOptimizer.label) != true else { return installed }
+        let png = temporary.appendingPathComponent(sticker.id + ".png")
+        try StickerStorageOptimizer.png(from: installed.url, to: png, pixels: StickerStorageOptimizer.pixels)
+        let pngShrinks = try StickerStorageOptimizer.bytes(png) < StickerStorageOptimizer.bytes(installed.url)
+        var gif = installed.animationURL
+        var gifShrinks: Bool?
+        if let original = installed.animationURL {
+            let candidate = temporary.appendingPathComponent(sticker.id + ".gif")
+            try KeyboardPlaybackBuilder.build(from: original, to: candidate, pixels: StickerStorageOptimizer.pixels, fps: StickerStorageOptimizer.fps)
+            let shrinks = try StickerStorageOptimizer.bytes(candidate) < StickerStorageOptimizer.bytes(original)
+            if shrinks { gif = candidate }
+            gifShrinks = shrinks
+        }
+        guard pngShrinks || gifShrinks == true else { return installed }
+        let keepsOriginal = !pngShrinks || gifShrinks == false
+        return LocalStickerInput(id: sticker.id, name: sticker.name, url: pngShrinks ? png : installed.url,
+            sourceFormat: installed.sourceFormat, animationURL: gif,
+            conversionQuality: StickerStorageOptimizer.label + (keepsOriginal ? " · 일부 원본 유지" : ""))
     }
 }

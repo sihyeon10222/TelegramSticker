@@ -41,16 +41,18 @@ nonisolated struct LibraryReader: Sendable {
             checkedDirectories.insert(rootPath)
         }
         var path = rootPath
+        var isDirectory = true
         for part in parts {
             path += "/" + part
-            if !checkedDirectories.contains(path),
-               let attrs = try? FileManager.default.attributesOfItem(atPath: path) {
-                let type = attrs[.type] as? FileAttributeType
-                if type == .typeSymbolicLink { throw LibraryError.unsafePath }
-                if type == .typeDirectory { checkedDirectories.insert(path) }
-            }
+            guard !checkedDirectories.contains(path) else { continue }
+            // lstat does not follow links, and costs far less than FileManager's attributes.
+            var info = stat()
+            let type = lstat(path, &info) == 0 ? info.st_mode & S_IFMT : 0
+            if type == S_IFLNK { throw LibraryError.unsafePath }
+            isDirectory = type == S_IFDIR
+            if isDirectory { checkedDirectories.insert(path) }
         }
-        return URL(fileURLWithPath: path)
+        return URL(fileURLWithPath: path, isDirectory: isDirectory)
     }
 
     static func safeID(_ value: String) -> Bool {
@@ -64,9 +66,19 @@ nonisolated struct LibraryReader: Sendable {
         return try index(checkedDirectories: &checkedDirectories)
     }
 
+    /// Nil when no index was ever published, which says nothing about files that exist.
+    func publishedIndex() throws -> LibraryIndexV1? {
+        var checkedDirectories = Set<String>()
+        return try publishedIndex(checkedDirectories: &checkedDirectories)
+    }
+
     private func index(checkedDirectories: inout Set<String>) throws -> LibraryIndexV1 {
+        try publishedIndex(checkedDirectories: &checkedDirectories) ?? LibraryIndexV1(libraryRevision: "empty")
+    }
+
+    private func publishedIndex(checkedDirectories: inout Set<String>) throws -> LibraryIndexV1? {
         let url = try file("index.json", checkedDirectories: &checkedDirectories)
-        guard FileManager.default.fileExists(atPath: url.path) else { return LibraryIndexV1(libraryRevision: "empty") }
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
         let data = try boundedData(url, limit: 2 * 1_024 * 1_024)
         let index: LibraryIndexV1
         do { index = try JSONDecoder().decode(LibraryIndexV1.self, from: data) }
@@ -84,12 +96,12 @@ nonisolated struct LibraryReader: Sendable {
         return index
     }
 
-    /// Metadata-only reads populate the app's first frame without stat-ing every image.
-    /// Resolve and validate symlinks again through file(_:) before opening any asset.
-    func snapshot(resolvingFiles: Bool = true) throws -> LibrarySnapshot {
+    /// Reads the index and the manifests, not the assets, so the first frame does not wait for
+    /// every image. Resolve an asset through file(_:) before opening it; that rejects symlinks.
+    func snapshot() throws -> LibrarySnapshot {
         var checkedDirectories = Set<String>()
         let index = try index(checkedDirectories: &checkedDirectories)
-        return try snapshot(index: index, resolvingFiles: resolvingFiles, checkedDirectories: &checkedDirectories)
+        return try snapshot(index: index, checkedDirectories: &checkedDirectories)
     }
 
     /// Presentation reads only the index/manifests. Every asset URL still goes
@@ -102,7 +114,7 @@ nonisolated struct LibraryReader: Sendable {
            cached.snapshot.revision == index.libraryRevision, cached.snapshot.cacheGeneration == index.cacheGeneration {
             return cached
         }
-        let snapshot = try snapshot(index: index, resolvingFiles: false, checkedDirectories: &checkedDirectories)
+        let snapshot = try snapshot(index: index, checkedDirectories: &checkedDirectories)
         return LibraryContents(reader: self, snapshot: snapshot)
     }
 
@@ -112,16 +124,15 @@ nonisolated struct LibraryReader: Sendable {
         var index = try index(checkedDirectories: &checkedDirectories)
         index.packs.removeAll { $0.id != id }
         guard !index.packs.isEmpty else { return nil }
-        guard let pack = try snapshot(index: index, resolvingFiles: false, checkedDirectories: &checkedDirectories).packs.first else {
+        guard let pack = try snapshot(index: index, checkedDirectories: &checkedDirectories).packs.first else {
             throw LibraryError.invalidIndex
         }
         return pack
     }
 
-    private func snapshot(index: LibraryIndexV1, resolvingFiles: Bool, checkedDirectories: inout Set<String>) throws -> LibrarySnapshot {
+    private func snapshot(index: LibraryIndexV1, checkedDirectories: inout Set<String>) throws -> LibrarySnapshot {
         var packs: [PackManifestV1] = []
         var warnings: [String] = []
-        var files: [String: URL] = [:]
         for reference in index.packs {
             try Task.checkCancellation()
             do {
@@ -148,19 +159,9 @@ nonisolated struct LibraryReader: Sendable {
                     }
                     try Self.validateRelativePath(sticker.pngPath)
                     try Self.validateRelativePath(sticker.thumbnailPath)
-                    if resolvingFiles {
-                        files[sticker.pngPath] = try file(sticker.pngPath, checkedDirectories: &checkedDirectories)
-                        files[sticker.thumbnailPath] = try file(sticker.thumbnailPath, checkedDirectories: &checkedDirectories)
-                    }
-                    if let playback = sticker.playbackPath {
-                        guard playback.hasPrefix(prefix), playback.hasSuffix(".gif") else { throw LibraryError.unsafePath }
-                        try Self.validateRelativePath(playback)
-                        if resolvingFiles { files[playback] = try file(playback, checkedDirectories: &checkedDirectories) }
-                    }
-                    if let animation = sticker.animationPath {
-                        guard animation.hasPrefix(prefix), animation.hasSuffix(".gif") else { throw LibraryError.unsafePath }
-                        try Self.validateRelativePath(animation)
-                        if resolvingFiles { files[animation] = try file(animation, checkedDirectories: &checkedDirectories) }
+                    for gif in [sticker.playbackPath, sticker.animationPath].compactMap({ $0 }) {
+                        guard gif.hasPrefix(prefix), gif.hasSuffix(".gif") else { throw LibraryError.unsafePath }
+                        try Self.validateRelativePath(gif)
                     }
                 }
                 packs.append(pack)
@@ -170,10 +171,10 @@ nonisolated struct LibraryReader: Sendable {
             }
         }
         return LibrarySnapshot(revision: index.libraryRevision, packs: packs, warnings: warnings,
-            cacheGeneration: index.cacheGeneration, files: files, references: index.packs)
+            cacheGeneration: index.cacheGeneration, references: index.packs)
     }
 
-    func boundedData(_ url: URL, limit: Int) throws -> Data {
+    private func boundedData(_ url: URL, limit: Int) throws -> Data {
         let values = try url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
         guard values.isRegularFile == true, let size = values.fileSize, size <= limit else {
             throw LibraryError.invalidIndex
@@ -191,13 +192,13 @@ actor LibrarySnapshotLoader {
     static let shared = LibrarySnapshotLoader()
     private var cached: LibraryContents?
 
-    func loadShared(force: Bool = false, reusing initial: LibraryContents? = nil) throws -> LibraryContents {
-        try load(reader: LibraryReader.shared(), force: force, reusing: initial)
+    func loadShared(reusing initial: LibraryContents? = nil) throws -> LibraryContents {
+        try load(reader: LibraryReader.shared(), reusing: initial)
     }
 
-    func load(reader: LibraryReader, force: Bool = false, reusing initial: LibraryContents? = nil) throws -> LibraryContents {
+    func load(reader: LibraryReader, reusing initial: LibraryContents? = nil) throws -> LibraryContents {
         let previous = initial?.reader.root == reader.root ? initial : cached
-        let contents = try reader.contents(reusing: force ? nil : previous)
+        let contents = try reader.contents(reusing: previous)
         cached = contents
         return contents
     }

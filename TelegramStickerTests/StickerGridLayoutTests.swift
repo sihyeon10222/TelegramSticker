@@ -50,6 +50,32 @@ struct StickerGridLayoutTests {
         #expect(layout.collectionViewContentSize.height == 0)
         #expect(layout.layoutAttributesForElements(in: grid.bounds)?.isEmpty == true)
     }
+
+    @Test func positionShowsTheSameStickerWithOtherColumnsAndRows() throws {
+        let source = GridDataSource(counts: [60, 200])
+        let layout = StickerGridLayout()
+        let portrait = CGRect(x: 0, y: 0, width: 385, height: 218), landscape = CGRect(x: 0, y: 0, width: 850, height: 166)
+        let grid = UICollectionView(frame: portrait, collectionViewLayout: layout)
+        grid.register(UICollectionViewCell.self, forCellWithReuseIdentifier: "cell")
+        grid.dataSource = source
+        grid.contentInsetAdjustmentBehavior = .never
+        grid.reloadData(); grid.layoutIfNeeded()
+        let end = layout.collectionViewContentSize.height - portrait.height
+        for offset in stride(from: 0, through: end, by: 37) {
+            let position = layout.position(at: offset)
+            #expect(abs(layout.offset(for: position) - offset) < 0.001, "The same grid restores the same offset")
+            let anchor = try #require(position.anchor)
+            grid.frame = landscape; grid.layoutIfNeeded()
+            let viewport = CGRect(x: 0, y: layout.offset(for: position), width: landscape.width, height: landscape.height)
+            let sticker = try #require(layout.layoutAttributesForItem(at: IndexPath(item: anchor.item, section: anchor.section)))
+            #expect(sticker.frame.intersects(viewport))
+            grid.frame = portrait; grid.layoutIfNeeded()
+        }
+        // Without an anchor, or without its sticker, the saved points still count.
+        #expect(layout.offset(for: GridPosition(offset: 50)) == 50)
+        #expect(layout.offset(for: GridPosition(offset: 50, anchor: .init(section: 7, item: 0, rows: 0))) == 50)
+        #expect(layout.offset(for: GridPosition(offset: 1_000_000)) == end)
+    }
 }
 
 @MainActor

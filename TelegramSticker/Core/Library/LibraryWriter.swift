@@ -37,16 +37,8 @@ actor LibraryWriter {
         self.publish = publish
     }
 
-    func contains(id: String) throws -> Bool {
-        try reader.index().packs.contains { $0.id == id }
-    }
-
     func pack(id: String) throws -> PackManifestV1? {
         try reader.pack(id: id)
-    }
-
-    func hasRevision(id: String, revision: String) throws -> Bool {
-        try reader.index().packs.contains { $0.id == id && $0.manifestPath == "packs/\(id)/\(revision)/manifest.json" }
     }
 
     func reusableStickerIDs(in pack: PackManifestV1) throws -> Set<String> {
@@ -68,11 +60,15 @@ actor LibraryWriter {
     }
 
     func inputs(for pack: PackManifestV1) throws -> [LocalStickerInput] {
-        try pack.stickers.map { record in
-            LocalStickerInput(id: record.id, name: record.name, url: try reader.file(record.pngPath),
-                sourceFormat: record.sourceFormat ?? "png", animationURL: try record.animationPath.map { try reader.file($0) }, conversionQuality: record.conversionQuality,
-                reusableFiles: ReusableStickerFiles(reader: reader, packID: pack.id, revision: pack.revision, record: record))
-        }
+        try pack.stickers.map { try input(for: $0, of: pack) }
+    }
+
+    /// An installed sticker as the input of another revision, which copies its files unchanged.
+    func input(for record: StickerRecord, of pack: PackManifestV1) throws -> LocalStickerInput {
+        LocalStickerInput(id: record.id, name: record.name, url: try reader.file(record.pngPath),
+            sourceFormat: record.sourceFormat ?? "png", animationURL: try record.animationPath.map { try reader.file($0) },
+            conversionQuality: record.conversionQuality,
+            reusableFiles: ReusableStickerFiles(reader: reader, packID: pack.id, revision: pack.revision, record: record))
     }
 
     func install(id: String, title: String, stickers: [LocalStickerInput], originalCount: Int? = nil,
@@ -196,7 +192,7 @@ actor LibraryWriter {
     func preparePlaybackFiles() throws {
         // Discovery needs metadata only; inputs/install validate files for the
         // legacy packs that actually need conversion.
-        for pack in try reader.snapshot(resolvingFiles: false).packs where pack.stickers.contains(where: { $0.animationPath != nil && $0.playbackPath == nil }) {
+        for pack in try reader.snapshot().packs where pack.stickers.contains(where: { $0.animationPath != nil && $0.playbackPath == nil }) {
             try Task.checkCancellation()
             try install(id: pack.id, title: pack.title, stickers: inputs(for: pack), originalCount: pack.originalCount,
                 telegramName: pack.telegramName, pendingStickerIDs: pack.pendingStickerIDs,
@@ -204,26 +200,45 @@ actor LibraryWriter {
         }
     }
 
+    /// Removes staging and every revision the index does not use, including those of a damaged pack.
     func clearDisposableData() throws {
-        // Read/validate before any deletion. Never infer unused assets from a corrupt index.
-        let snapshot = try reader.snapshot()
-        guard snapshot.warnings.isEmpty else { throw LibraryError.invalidIndex }
-        var index = try reader.index()
-        let fm = FileManager.default
-        let keep = Set(index.packs.map { String($0.manifestPath.dropLast("/manifest.json".count)) })
-        let packs = try reader.file("packs")
-        for pack in (try? fm.contentsOfDirectory(at: packs, includingPropertiesForKeys: nil)) ?? [] {
-            for revision in (try? fm.contentsOfDirectory(at: pack, includingPropertiesForKeys: nil)) ?? [] {
-                let relative = "packs/\(pack.lastPathComponent)/\(revision.lastPathComponent)"
-                _ = try reader.file(relative)
-                if !keep.contains(relative) { try fm.removeItem(at: revision) }
-            }
-        }
-        let staging = try reader.file("staging")
-        if fm.fileExists(atPath: staging.path) { try fm.removeItem(at: staging) }
+        // A corrupt index throws here, before anything is deleted.
+        let index = try reader.publishedIndex()
+        try removeStaging()
+        guard var index else { return }
+        let failure = try removeUnreferencedRevisions()
         index.cacheGeneration = UUID().uuidString
         // Keep libraryRevision unchanged: lists/descriptors do not need rebuilding.
-        try publish(JSONEncoder().encode(index), reader.file("index.json"))
+        try publishIndex(index)
+        if let failure { throw failure }
+    }
+
+    private func removeStaging() throws {
+        let staging = try reader.file("staging")
+        if FileManager.default.fileExists(atPath: staging.path) { try FileManager.default.removeItem(at: staging) }
+    }
+
+    /// Only an index that was published proves a revision unused, so this does nothing without one.
+    /// - Returns: the first revision's error when some could not be removed. The rest are gone.
+    func removeUnreferencedRevisions(of packID: String? = nil, modifiedBefore limit: Date = .distantFuture) throws -> (any Error)? {
+        guard let index = try reader.publishedIndex() else { return nil }
+        let fm = FileManager.default
+        let used = Set(index.packs.map(\.manifestPath))
+        let packs = try packID.map { [try reader.file("packs/\($0)")] }
+            ?? (try? fm.contentsOfDirectory(at: reader.file("packs"), includingPropertiesForKeys: nil)) ?? []
+        var failure: (any Error)?
+        for pack in packs {
+            _ = try reader.file("packs/\(pack.lastPathComponent)")
+            for revision in (try? fm.contentsOfDirectory(at: pack, includingPropertiesForKeys: [.contentModificationDateKey])) ?? [] {
+                let relative = "packs/\(pack.lastPathComponent)/\(revision.lastPathComponent)"
+                _ = try reader.file(relative)
+                guard !used.contains(relative + "/manifest.json"),
+                      let modified = try revision.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
+                      modified < limit else { continue }
+                do { try fm.removeItem(at: revision) } catch { failure = failure ?? error }
+            }
+        }
+        return failure
     }
 
     func resetLibrary() throws {
@@ -231,7 +246,7 @@ actor LibraryWriter {
         try FileManager.default.createDirectory(at: reader.root, withIntermediateDirectories: true)
         var index = LibraryIndexV1()
         index.cacheGeneration = UUID().uuidString
-        try publish(JSONEncoder().encode(index), reader.file("index.json"))
+        try publishIndex(index)
         for name in ["packs", "staging"] {
             let url = try reader.file(name)
             if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
@@ -246,13 +261,15 @@ actor LibraryWriter {
                     originalCount: remaining.count + (pack.pendingStickerIDs?.count ?? 0), telegramName: pack.telegramName,
                     pendingStickerIDs: pack.pendingStickerIDs, replacingRevision: revision, mirroringRemote: true,
                     lastCheckedAt: pack.lastCheckedAt)
+        // The space is the reason to delete. A keyboard that still shows the old files reloads.
+        _ = try? removeUnreferencedRevisions(of: pack.id)
     }
 
     func delete(id: String, syncOrigin: Bool = false) throws {
         var index = try reader.index()
         guard LibraryReader.safeID(id) else { throw LibraryError.unsafePath }
         if !index.packs.contains(where: { $0.id == id }) {
-            if !syncOrigin, id.hasPrefix("telegram-"), LibraryChangeJournal.enabled {
+            if !syncOrigin, StickerLink.packName(libraryID: id) != nil, LibraryChangeJournal.enabled {
                 try save(index, change: LibraryChange(kind: .delete, packID: id))
             }
             return
@@ -260,7 +277,7 @@ actor LibraryWriter {
         index.packs.removeAll { $0.id == id }
         try save(index, change: syncOrigin ? nil : LibraryChange(kind: .delete, packID: id))
         // Readers holding the old revision recover from missing files by reloading their snapshot.
-        if LibraryReader.safeID(id) { try? FileManager.default.removeItem(at: reader.file("packs/\(id)")) }
+        try? FileManager.default.removeItem(at: reader.file("packs/\(id)"))
     }
 
     /// Merge against the current index inside this actor, so parallel publications
@@ -289,28 +306,12 @@ actor LibraryWriter {
         try save(index, change: syncOrigin ? nil : LibraryChange(kind: .order, orderedIDs: ids))
     }
 
-    /// Only collect old unreferenced revisions when a valid existing index proves they are unused.
+    /// Cleans up after a process that ended in the middle of an operation. A recent revision
+    /// may still be on screen in the keyboard.
     func recover(now: Date = Date()) throws {
-        let fm = FileManager.default
-        let hasIndex = fm.fileExists(atPath: try reader.file("index.json").path)
-        let index = try reader.index()
-        let staging = try reader.file("staging")
-        for url in (try? fm.contentsOfDirectory(at: staging, includingPropertiesForKeys: nil)) ?? [] {
-            _ = try reader.file("staging/\(url.lastPathComponent)")
-            try? fm.removeItem(at: url)
-        }
-        guard hasIndex else { return } // No index is not evidence that existing pack files are disposable.
-        let packs = try reader.file("packs")
-        for pack in (try? fm.contentsOfDirectory(at: packs, includingPropertiesForKeys: nil)) ?? [] {
-            _ = try reader.file("packs/\(pack.lastPathComponent)")
-            for revision in (try? fm.contentsOfDirectory(at: pack, includingPropertiesForKeys: [.contentModificationDateKey])) ?? [] {
-                let relative = "packs/\(pack.lastPathComponent)/\(revision.lastPathComponent)"
-                _ = try reader.file(relative)
-                let referenced = index.packs.contains { $0.manifestPath == relative + "/manifest.json" }
-                let modified = try revision.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
-                if !referenced, let modified, now.timeIntervalSince(modified) > 86_400 { try? fm.removeItem(at: revision) }
-            }
-        }
+        _ = try reader.publishedIndex()
+        try? removeStaging()
+        _ = try removeUnreferencedRevisions(modifiedBefore: now.addingTimeInterval(-86_400))
     }
 
     func recoverChangeJournal() throws {
@@ -327,10 +328,15 @@ actor LibraryWriter {
             change.targetRevision = index.libraryRevision
             prepared = try LibraryChangeJournal.prepare(change, directory: changeJournal)
         }
-        do { try publish(JSONEncoder().encode(index), reader.file("index.json")) }
+        do { try publishIndex(index) }
         catch { if let prepared { try? FileManager.default.removeItem(at: prepared) }; throw error }
         // Publication succeeded. Journal finalization must never roll back or delete a published revision.
         LibraryChangeJournal.commit(prepared)
+    }
+
+    private func publishIndex(_ index: LibraryIndexV1) throws {
+        try publish(JSONEncoder().encode(index), reader.file("index.json"))
+        LibraryPublication.announce()
     }
 
     private static func thumbnail(_ data: Data) throws -> Data {

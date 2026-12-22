@@ -16,29 +16,28 @@ nonisolated enum GIFValidation {
               (try? handle.read(upToCount: 1)) == Data([0x3b]) else { return false }
         return validate(CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary))
     }
-    private static func validHeader(_ data: Data) -> Bool {
-        let header = Array(data.prefix(10))
-        guard header.count == 10, ["GIF87a", "GIF89a"].contains(String(data: data.prefix(6), encoding: .ascii) ?? "") else { return false }
-        return (1...512).contains(Int(header[6]) | Int(header[7]) << 8) &&
-            (1...512).contains(Int(header[8]) | Int(header[9]) << 8)
+
+    /// The longer side of the canvas, from the file's first bytes.
+    static func canvasPixels(of url: URL) -> Int? {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+        return (try? handle.read(upToCount: 10)).flatMap(canvas).map { max($0.width, $0.height) }
     }
+
+    private static func validHeader(_ data: Data) -> Bool {
+        guard let canvas = canvas(data) else { return false }
+        return GIFTimeline.sides.contains(canvas.width) && GIFTimeline.sides.contains(canvas.height)
+    }
+
+    private static func canvas(_ data: Data) -> (width: Int, height: Int)? {
+        let header = Array(data.prefix(10))
+        guard header.count == 10, ["GIF87a", "GIF89a"].contains(String(data: data.prefix(6), encoding: .ascii) ?? "") else { return nil }
+        return (Int(header[6]) | Int(header[7]) << 8, Int(header[8]) | Int(header[9]) << 8)
+    }
+
     private static func validate(_ source: CGImageSource?) -> Bool {
         guard let source, CGImageSourceGetType(source) as String? == UTType.gif.identifier,
-              CGImageSourceGetStatus(source) == .statusComplete,
-              (2...300).contains(CGImageSourceGetCount(source)) else { return false }
-        var duration = 0.0
-        for index in 0..<CGImageSourceGetCount(source) {
-            guard let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any],
-                  let width = properties[kCGImagePropertyPixelWidth] as? Int,
-                  let height = properties[kCGImagePropertyPixelHeight] as? Int,
-                  (1...512).contains(width), (1...512).contains(height),
-                  let gif = properties[kCGImagePropertyGIFDictionary] as? [CFString: Any] else { return false }
-            let delay = (gif[kCGImagePropertyGIFUnclampedDelayTime] as? Double)
-                ?? (gif[kCGImagePropertyGIFDelayTime] as? Double) ?? 0.1
-            guard delay.isFinite, delay >= 0.01, delay <= 10.2 else { return false }
-            duration += delay
-        }
-        return duration <= 10.2 && CGImageSourceCreateImageAtIndex(source, 0,
-            [kCGImageSourceShouldCache: false] as CFDictionary) != nil
+              GIFTimeline(source: source) != nil else { return false }
+        return CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCache: false] as CFDictionary) != nil
     }
 }

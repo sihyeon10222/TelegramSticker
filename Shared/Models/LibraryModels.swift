@@ -57,7 +57,6 @@ nonisolated struct LibrarySnapshot: Sendable {
     let packs: [PackManifestV1]
     let warnings: [String]
     var cacheGeneration: String? = nil
-    var files: [String: URL] = [:]
     var references: [PackReference] = []
 }
 

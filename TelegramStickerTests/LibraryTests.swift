@@ -162,20 +162,26 @@ struct LibraryTests {
         #expect(throws: LibraryError.self) { try reader.file("linked/image.png") }
     }
 
-    @Test func snapshotStillRejectsSymlinkLeavesAfterCheckingSharedParents() async throws {
+    @Test func symlinkedFilesAreRejectedAlsoAfterTheirFolderWasChecked() async throws {
         let (reader, inputs) = try fixture()
         defer { try? FileManager.default.removeItem(at: reader.root) }
         let writer = LibraryWriter(reader: reader)
         try await writer.install(id: "one", title: "하나", stickers: inputs)
-        try await writer.install(id: "two", title: "둘", stickers: inputs)
-        let snapshot = try reader.snapshot()
-        let path = try #require(snapshot.packs.first?.stickers.last?.pngPath)
+        let pack = try #require(reader.snapshot().packs.first)
+        let path = try #require(pack.stickers.last?.pngPath)
         let leaf = try reader.file(path)
         try FileManager.default.removeItem(at: leaf)
         try FileManager.default.createSymbolicLink(at: leaf, withDestinationURL: inputs[0].url)
-        let loaded = try reader.snapshot()
-        #expect(loaded.packs.map(\.id) == ["two"])
-        #expect(loaded.warnings.count == 1)
+        var checked = Set<String>()
+        _ = try reader.file(pack.stickers[0].pngPath, checkedDirectories: &checked)
+        #expect(throws: LibraryError.self) { try reader.file(path, checkedDirectories: &checked) }
+        #expect(try LibraryContents(reader: reader, snapshot: reader.snapshot()).stickers["one"]?.last?.imageURL == nil)
+        // The index names the manifests, so a link there stops the whole read.
+        let manifest = try reader.file("packs/one/\(pack.revision)/manifest.json")
+        let moved = reader.root.appendingPathComponent("moved.json")
+        try FileManager.default.moveItem(at: manifest, to: moved)
+        try FileManager.default.createSymbolicLink(at: manifest, withDestinationURL: moved)
+        #expect(throws: LibraryError.self) { try reader.snapshot() }
     }
 
     @Test func missingManifestIsIsolatedAndMissingPNGDoesNotCrashReader() async throws {
@@ -207,5 +213,63 @@ struct LibraryTests {
         #expect(!FileManager.default.fileExists(atPath: orphan.path))
         let published = try #require(reader.snapshot().packs.first?.stickers.first?.pngPath)
         #expect(FileManager.default.fileExists(atPath: try reader.file(published).path))
+    }
+
+    @Test func clearingTheCacheWithoutAnIndexKeepsEveryPack() async throws {
+        let (reader, inputs) = try fixture()
+        defer { try? FileManager.default.removeItem(at: reader.root) }
+        let writer = LibraryWriter(reader: reader)
+        try await writer.install(id: "one", title: "하나", stickers: inputs)
+        let image = try reader.file(#require(reader.snapshot().packs.first?.stickers.first?.pngPath))
+        let stage = try reader.file("staging/interrupted")
+        try FileManager.default.createDirectory(at: stage, withIntermediateDirectories: true)
+        try FileManager.default.removeItem(at: reader.file("index.json"))
+        try await writer.clearDisposableData()
+        try await writer.recover(now: .distantFuture)
+        #expect(FileManager.default.fileExists(atPath: image.path))
+        #expect(!FileManager.default.fileExists(atPath: stage.path))
+        #expect(try reader.publishedIndex() == nil, "An empty index would make every pack look unused")
+    }
+
+    @Test func clearingTheCacheBeforeTheFirstInstallSucceeds() async throws {
+        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+        try await LibraryWriter(reader: LibraryReader(root: root)).clearDisposableData()
+        #expect(!FileManager.default.fileExists(atPath: root.path))
+    }
+
+    @Test func clearingTheCacheKeepsADamagedPackAndRemovesUnusedRevisions() async throws {
+        let (reader, inputs) = try fixture()
+        defer { try? FileManager.default.removeItem(at: reader.root) }
+        let writer = LibraryWriter(reader: reader)
+        for id in ["good", "damaged"] { try await writer.install(id: id, title: id, stickers: inputs) }
+        let before = try reader.index()
+        let damaged = try reader.file(before.packs[1].manifestPath)
+        try Data("broken".utf8).write(to: damaged)
+        let unused = try reader.file("packs/good/unused")
+        try FileManager.default.createDirectory(at: unused, withIntermediateDirectories: true)
+        try await writer.clearDisposableData()
+        #expect(!FileManager.default.fileExists(atPath: unused.path))
+        #expect(FileManager.default.fileExists(atPath: damaged.path))
+        let after = try reader.index()
+        #expect(after.libraryRevision == before.libraryRevision && after.cacheGeneration != before.cacheGeneration)
+        #expect(try reader.snapshot().packs.map(\.id) == ["good"])
+    }
+
+    @Test func deletingStickersFreesTheirSpaceAtOnce() async throws {
+        let (reader, inputs) = try fixture()
+        defer { try? FileManager.default.removeItem(at: reader.root) }
+        let writer = LibraryWriter(reader: reader)
+        for id in ["one", "two"] { try await writer.install(id: id, title: id, stickers: inputs) }
+        let packs = try reader.snapshot().packs
+        try await writer.deleteStickers(packID: "one", revision: packs[0].revision, ids: [inputs[0].id])
+        let revisions = try FileManager.default.contentsOfDirectory(atPath: reader.file("packs/one").path)
+        let current = try #require(reader.snapshot().packs.first)
+        #expect(revisions == [current.revision] && current.revision != packs[0].revision)
+        #expect(current.stickers.map(\.id) == inputs.dropFirst().map(\.id))
+        for record in current.stickers {
+            #expect(try PNGValidation.isValid(Data(contentsOf: reader.file(record.pngPath))))
+        }
+        #expect(try reader.snapshot().packs.last?.revision == packs[1].revision)
+        #expect(FileManager.default.fileExists(atPath: try reader.file(packs[1].stickers[0].pngPath).path))
     }
 }

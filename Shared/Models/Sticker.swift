@@ -1,6 +1,4 @@
 import Foundation
-import ImageIO
-import UIKit
 
 /// Metadata stays cheap to enumerate. Installed paths are validated when a caller
 /// requests a URL to display or copy, rather than scanning every asset at startup.

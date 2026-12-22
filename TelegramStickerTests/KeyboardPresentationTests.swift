@@ -75,8 +75,6 @@ struct KeyboardPresentationTests {
         try await writer.install(id: "own", title: "Already installed", stickers: [
             LocalStickerInput(id: "one", name: "Own image", url: image)
         ])
-        let metadata = try reader.snapshot(resolvingFiles: false)
-        #expect(metadata.files.isEmpty)
         let model = LibraryModel(reader: reader, writer: writer)
         await model.refresh()
         #expect(model.packs.map(\.title) == ["Already installed"])
@@ -90,8 +88,8 @@ struct KeyboardPresentationTests {
         records[0]["pngPath"] = "packs/own/" + (try #require(model.packs.first).revision) + "/../escape.png"
         json["stickers"] = records
         try JSONSerialization.data(withJSONObject: json).write(to: reader.file(reference.manifestPath))
-        #expect(try reader.snapshot(resolvingFiles: false).packs.isEmpty)
-        #expect(try !reader.snapshot(resolvingFiles: false).warnings.isEmpty)
+        #expect(try reader.snapshot().packs.isEmpty)
+        #expect(try !reader.snapshot().warnings.isEmpty)
     }
 
     @Test func emptyLibraryHasStableIdentityAcrossPresentations() throws {
@@ -101,23 +99,6 @@ struct KeyboardPresentationTests {
         #expect(try reader.index().libraryRevision == reader.index().libraryRevision)
         #expect(try reader.snapshot().revision == reader.snapshot().revision)
         #expect(try reader.snapshot().packs.isEmpty)
-    }
-
-    @Test func firstPagePostersAreAllReadyBeforePresentation() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 96, height: 96))
-        let data = renderer.pngData { ctx in UIColor.blue.setFill(); ctx.fill(CGRect(x: 0, y: 0, width: 96, height: 96)) }
-        let stickers = try (0..<40).map { i -> Sticker in
-            let url = root.appendingPathComponent("\(i).png")
-            try data.write(to: url)
-            return Sticker(id: "\(i)", name: "Own", detail: "Own", thumbnailURL: url)
-        }
-        let images = StickerImages(maximumPixelSize: 160)
-        images.preparePosters(for: stickers, limit: 28)
-        #expect(stickers.prefix(28).allSatisfy { images.cachedThumbnail(for: $0) != nil })
-        #expect(stickers.dropFirst(28).allSatisfy { images.cachedThumbnail(for: $0) == nil })
     }
 
     @Test func cachedPosterSurvivesNewControllerAndSeparatesFileRevisions() async throws {
@@ -133,14 +114,17 @@ struct KeyboardPresentationTests {
         let old = Sticker(id: "same-id", name: "own", detail: "own", thumbnailURL: first)
         let updated = Sticker(id: "same-id", name: "own", detail: "own", thumbnailURL: second)
         let images = StickerImages(maximumPixelSize: 64)
+        #expect(images.cachedThumbnail(for: old) == nil)
         let poster = try #require(await images.thumbnailAsync(for: old))
         let anotherController = StickerImages(maximumPixelSize: 64)
         #expect(anotherController.cachedThumbnail(for: old) === poster)
         #expect(anotherController.cachedThumbnail(for: updated) == nil)
-        let updatedPoster = try #require(await anotherController.thumbnailAsync(for: updated))
+        // The first frame of a presentation decodes at once and fills the same cache.
+        let updatedPoster = try #require(anotherController.thumbnail(for: updated))
+        #expect(images.cachedThumbnail(for: updated) === updatedPoster)
         #expect(updatedPoster.pngData() != poster.pngData())
         #expect(anotherController.cachedThumbnail(for: old) === poster)
-        images.removeAll()
+        await StickerImages.freeMemory().value
         #expect(anotherController.cachedThumbnail(for: old) == nil)
     }
 }

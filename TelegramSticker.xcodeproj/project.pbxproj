@@ -15,6 +15,16 @@
 		BC3000020000000000000003 /* StickerKeyboard/State/RecentStickerStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC3000010000000000000003 /* StickerKeyboard/State/RecentStickerStore.swift */; };
 		BC3000020000000000000004 /* StickerKeyboard/Views/StickerGridLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC3000010000000000000004 /* StickerKeyboard/Views/StickerGridLayout.swift */; };
 		BC3000020000000000000005 /* StickerKeyboard/Views/SystemKeyboardHeight.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC3000010000000000000005 /* StickerKeyboard/Views/SystemKeyboardHeight.swift */; };
+		BC3000020000000000000006 /* StickerKeyboard/State/KeyboardState.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC3000010000000000000006 /* StickerKeyboard/State/KeyboardState.swift */; };
+		BC3000020000000000000007 /* StickerKeyboard/State/KeyboardScrollStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC3000010000000000000007 /* StickerKeyboard/State/KeyboardScrollStore.swift */; };
+		BC3000020000000000000008 /* StickerKeyboard/State/KeyboardLibraryCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC3000010000000000000008 /* StickerKeyboard/State/KeyboardLibraryCache.swift */; };
+		BC3000020000000000000009 /* StickerKeyboard/State/GridPosition.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC3000010000000000000009 /* StickerKeyboard/State/GridPosition.swift */; };
+		BC3000020000000000000010 /* StickerKeyboard/State/PackTab.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC3000010000000000000010 /* StickerKeyboard/State/PackTab.swift */; };
+		BC3000020000000000000011 /* StickerKeyboard/Interaction/PagingPhase.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC3000010000000000000011 /* StickerKeyboard/Interaction/PagingPhase.swift */; };
+		BC3000020000000000000012 /* StickerKeyboard/Views/GridChanges.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC3000010000000000000012 /* StickerKeyboard/Views/GridChanges.swift */; };
+		BC3000020000000000000013 /* StickerKeyboard/Views/StickerGridPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC3000010000000000000013 /* StickerKeyboard/Views/StickerGridPage.swift */; };
+		BC3000020000000000000014 /* StickerKeyboard/Views/StickerCell.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC3000010000000000000014 /* StickerKeyboard/Views/StickerCell.swift */; };
+		BC3000020000000000000015 /* StickerKeyboard/Views/KeyboardMotion.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC3000010000000000000015 /* StickerKeyboard/Views/KeyboardMotion.swift */; };
 		DD5000000000000000000002 /* MacDesktop/DesktopBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD5000000000000000000001 /* MacDesktop/DesktopBridge.swift */; platformFilter = maccatalyst; };
 		DD500000000000000000000D /* StickerBridgeDesktop.bundle in Embed Mac Desktop */ = {isa = PBXBuildFile; fileRef = DD5000000000000000000003 /* StickerBridgeDesktop.bundle */; platformFilter = maccatalyst; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
@@ -81,6 +91,16 @@
 		BC3000010000000000000003 /* StickerKeyboard/State/RecentStickerStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StickerKeyboard/State/RecentStickerStore.swift; sourceTree = SOURCE_ROOT; };
 		BC3000010000000000000004 /* StickerKeyboard/Views/StickerGridLayout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StickerKeyboard/Views/StickerGridLayout.swift; sourceTree = SOURCE_ROOT; };
 		BC3000010000000000000005 /* StickerKeyboard/Views/SystemKeyboardHeight.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StickerKeyboard/Views/SystemKeyboardHeight.swift; sourceTree = SOURCE_ROOT; };
+		BC3000010000000000000006 /* StickerKeyboard/State/KeyboardState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StickerKeyboard/State/KeyboardState.swift; sourceTree = SOURCE_ROOT; };
+		BC3000010000000000000007 /* StickerKeyboard/State/KeyboardScrollStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StickerKeyboard/State/KeyboardScrollStore.swift; sourceTree = SOURCE_ROOT; };
+		BC3000010000000000000008 /* StickerKeyboard/State/KeyboardLibraryCache.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StickerKeyboard/State/KeyboardLibraryCache.swift; sourceTree = SOURCE_ROOT; };
+		BC3000010000000000000009 /* StickerKeyboard/State/GridPosition.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StickerKeyboard/State/GridPosition.swift; sourceTree = SOURCE_ROOT; };
+		BC3000010000000000000010 /* StickerKeyboard/State/PackTab.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StickerKeyboard/State/PackTab.swift; sourceTree = SOURCE_ROOT; };
+		BC3000010000000000000011 /* StickerKeyboard/Interaction/PagingPhase.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StickerKeyboard/Interaction/PagingPhase.swift; sourceTree = SOURCE_ROOT; };
+		BC3000010000000000000012 /* StickerKeyboard/Views/GridChanges.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StickerKeyboard/Views/GridChanges.swift; sourceTree = SOURCE_ROOT; };
+		BC3000010000000000000013 /* StickerKeyboard/Views/StickerGridPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StickerKeyboard/Views/StickerGridPage.swift; sourceTree = SOURCE_ROOT; };
+		BC3000010000000000000014 /* StickerKeyboard/Views/StickerCell.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StickerKeyboard/Views/StickerCell.swift; sourceTree = SOURCE_ROOT; };
+		BC3000010000000000000015 /* StickerKeyboard/Views/KeyboardMotion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StickerKeyboard/Views/KeyboardMotion.swift; sourceTree = SOURCE_ROOT; };
 		DD5000000000000000000001 /* MacDesktop/DesktopBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacDesktop/DesktopBridge.swift; sourceTree = SOURCE_ROOT; };
 		DD5000000000000000000003 /* StickerBridgeDesktop.bundle */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; path = StickerBridgeDesktop.bundle; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
@@ -197,6 +217,16 @@
 				BC3000010000000000000003 /* StickerKeyboard/State/RecentStickerStore.swift */,
 				BC3000010000000000000004 /* StickerKeyboard/Views/StickerGridLayout.swift */,
 				BC3000010000000000000005 /* StickerKeyboard/Views/SystemKeyboardHeight.swift */,
+				BC3000010000000000000006 /* StickerKeyboard/State/KeyboardState.swift */,
+				BC3000010000000000000007 /* StickerKeyboard/State/KeyboardScrollStore.swift */,
+				BC3000010000000000000008 /* StickerKeyboard/State/KeyboardLibraryCache.swift */,
+				BC3000010000000000000009 /* StickerKeyboard/State/GridPosition.swift */,
+				BC3000010000000000000010 /* StickerKeyboard/State/PackTab.swift */,
+				BC3000010000000000000011 /* StickerKeyboard/Interaction/PagingPhase.swift */,
+				BC3000010000000000000012 /* StickerKeyboard/Views/GridChanges.swift */,
+				BC3000010000000000000013 /* StickerKeyboard/Views/StickerGridPage.swift */,
+				BC3000010000000000000014 /* StickerKeyboard/Views/StickerCell.swift */,
+				BC3000010000000000000015 /* StickerKeyboard/Views/KeyboardMotion.swift */,
 			);
 			name = "Keyboard test sources";
 			sourceTree = "<group>";
@@ -403,6 +433,16 @@
 				BC3000020000000000000003 /* StickerKeyboard/State/RecentStickerStore.swift in Sources */,
 				BC3000020000000000000004 /* StickerKeyboard/Views/StickerGridLayout.swift in Sources */,
 				BC3000020000000000000005 /* StickerKeyboard/Views/SystemKeyboardHeight.swift in Sources */,
+				BC3000020000000000000006 /* StickerKeyboard/State/KeyboardState.swift in Sources */,
+				BC3000020000000000000007 /* StickerKeyboard/State/KeyboardScrollStore.swift in Sources */,
+				BC3000020000000000000008 /* StickerKeyboard/State/KeyboardLibraryCache.swift in Sources */,
+				BC3000020000000000000009 /* StickerKeyboard/State/GridPosition.swift in Sources */,
+				BC3000020000000000000010 /* StickerKeyboard/State/PackTab.swift in Sources */,
+				BC3000020000000000000011 /* StickerKeyboard/Interaction/PagingPhase.swift in Sources */,
+				BC3000020000000000000012 /* StickerKeyboard/Views/GridChanges.swift in Sources */,
+				BC3000020000000000000013 /* StickerKeyboard/Views/StickerGridPage.swift in Sources */,
+				BC3000020000000000000014 /* StickerKeyboard/Views/StickerCell.swift in Sources */,
+				BC3000020000000000000015 /* StickerKeyboard/Views/KeyboardMotion.swift in Sources */,
 			);
 		};
 		1C6F08353078037600577D61 /* Sources */ = {
@@ -763,6 +803,7 @@
 				SKIP_INSTALL = YES;
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
 				SWIFT_VERSION = 5.0;
@@ -789,6 +830,7 @@
 				SKIP_INSTALL = YES;
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
 				SWIFT_VERSION = 5.0;

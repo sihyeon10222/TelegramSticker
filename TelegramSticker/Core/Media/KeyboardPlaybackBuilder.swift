@@ -3,31 +3,25 @@ import ImageIO
 import UniformTypeIdentifiers
 
 nonisolated enum KeyboardPlaybackBuilder {
+    /// The longer side of the copy that the keyboard and small grid cells play.
+    static let pixels = 160
+
     /// Resample the timeline, not the playback duration. Image I/O composites GIF disposal frames.
-    static func build(from url: URL, to output: URL, pixels: Int = 96, fps: Int = 15) throws {
+    static func build(from url: URL, to output: URL, pixels: Int = Self.pixels, fps: Int = 15) throws {
         guard GIFValidation.isValid(url: url), let source = CGImageSourceCreateWithURL(url as CFURL,
-            [kCGImageSourceShouldCache: false] as CFDictionary) else { throw LibraryError.invalidImage }
-        let count = CGImageSourceGetCount(source)
-        var ends: [Double] = [], duration = 0.0
-        for i in 0..<count {
-            let props = CGImageSourceCopyPropertiesAtIndex(source, i, nil) as? [CFString: Any]
-            let gif = props?[kCGImagePropertyGIFDictionary] as? [CFString: Any]
-            duration += (gif?[kCGImagePropertyGIFUnclampedDelayTime] as? Double)
-                ?? (gif?[kCGImagePropertyGIFDelayTime] as? Double) ?? 0.1
-            ends.append(duration)
-        }
+            [kCGImageSourceShouldCache: false] as CFDictionary),
+              let timeline = GIFTimeline(source: source) else { throw LibraryError.invalidImage }
+        let count = timeline.ends.count, duration = timeline.duration
         let samples = max(2, min(count, fps > 15 ? 300 : 150, Int(ceil(duration * Double(fps) - 0.000001))))
         guard let destination = CGImageDestinationCreateWithURL(output as CFURL, UTType.gif.identifier as CFString, samples, nil) else { throw LibraryError.invalidImage }
         var complete = false
         defer { if !complete { try? FileManager.default.removeItem(at: output) } }
-        let properties = CGImageSourceCopyProperties(source, nil) as? [CFString: Any]
-        let loop = (properties?[kCGImagePropertyGIFDictionary] as? [CFString: Any])?[kCGImagePropertyGIFLoopCount] as? Int ?? 0
-        CGImageDestinationSetProperties(destination, [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFLoopCount: loop]] as CFDictionary)
+        CGImageDestinationSetProperties(destination, [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFLoopCount: timeline.loops]] as CFDictionary)
         for sample in 0..<samples {
             try Task.checkCancellation()
             try autoreleasepool {
                 let time = duration * Double(sample) / Double(samples)
-                let index = ends.firstIndex { $0 > time } ?? count - 1
+                let index = timeline.frame(at: time)
                 guard let image = CGImageSourceCreateThumbnailAtIndex(source, index, [
                     kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: pixels,
                     kCGImageSourceShouldCache: false

@@ -48,6 +48,32 @@ final class StickerGridLayout: UICollectionViewLayout {
 
     override var collectionViewContentSize: CGSize { contentSize }
 
+    private var rowPitch: CGFloat { itemSize.height + spacing }
+
+    /// The place `offset` shows in the grid as it was last prepared.
+    func position(at offset: CGFloat) -> GridPosition {
+        let offset = max(0, offset)
+        guard let index = sections.firstIndex(where: { $0.count > 0 && $0.y + $0.height > offset }) else {
+            return GridPosition(offset: offset)
+        }
+        let distance = offset - sections[index].y
+        var row = max(0, floor(distance / rowPitch))
+        // Only the gap below that row is left on screen.
+        if distance >= row * rowPitch + itemSize.height { row += 1 }
+        return GridPosition(offset: offset, anchor: GridPosition.Anchor(
+            section: index, item: Int(row) * columns, rows: Double(distance / rowPitch - row)))
+    }
+
+    /// The offset that shows `position` in the current grid, as far as its content reaches.
+    func offset(for position: GridPosition) -> CGFloat {
+        var offset = position.offset
+        if let anchor = position.anchor, sections.indices.contains(anchor.section),
+           (0..<sections[anchor.section].count).contains(anchor.item) {
+            offset = sections[anchor.section].y + (CGFloat(anchor.item / columns) + anchor.rows) * rowPitch
+        }
+        return min(max(0, offset), max(0, contentSize.height - (collectionView?.bounds.height ?? 0)))
+    }
+
     override func shouldInvalidateLayout(forBoundsChange newBounds: CGRect) -> Bool {
         newBounds.size != collectionView?.bounds.size
     }
@@ -70,12 +96,11 @@ final class StickerGridLayout: UICollectionViewLayout {
         let visible = rect.intersection(CGRect(origin: .zero, size: contentSize))
         guard !visible.isNull, !visible.isEmpty else { return [] }
         var result: [UICollectionViewLayoutAttributes] = []
-        let pitch = itemSize.height + spacing
         for (index, section) in sections.enumerated() where section.count > 0 {
             guard visible.maxY > section.y, visible.minY < section.y + section.height else { continue }
             let rows = (section.count + columns - 1) / columns
-            let firstRow = max(0, Int(floor((visible.minY - section.y) / pitch)))
-            let lastRow = min(rows - 1, Int(floor((visible.maxY - section.y) / pitch)))
+            let firstRow = max(0, Int(floor((visible.minY - section.y) / rowPitch)))
+            let lastRow = min(rows - 1, Int(floor((visible.maxY - section.y) / rowPitch)))
             guard firstRow <= lastRow else { continue }
             for item in (firstRow * columns)..<min(section.count, (lastRow + 1) * columns) {
                 if let attributes = layoutAttributesForItem(at: IndexPath(item: item, section: index)),

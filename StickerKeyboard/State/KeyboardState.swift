@@ -1,85 +1,92 @@
 import Foundation
+#if KEYBOARD_TEST_SUPPORT
+@testable import TelegramSticker
+#endif
 
 /// Library and preference state. UIKit views and interaction tasks stay in the controller.
 @MainActor
 final class KeyboardState {
     private(set) var packs: [PackManifestV1] = []
-    private(set) var prepared: [String: [Sticker]] = [:]
     private(set) var selection = KeyboardSelection.all
     private(set) var lastCopiedID: String?
-    private(set) var reader: LibraryReader?
     private(set) var libraryRevision: String?
-    private(set) var cacheGeneration: String?
     private(set) var libraryNote: String?
+    private var cacheGeneration: String?
+    /// The app's order, before the keyboard's own order is applied.
     private var libraryPacks: [PackManifestV1] = []
+    private var stickers: [String: [Sticker]] = [:]
     private var byStickerID: [String: Sticker] = [:]
-    private var canPruneHistory = false
-    private let selectionStore = KeyboardSelectionStore()
-    private let recent = RecentStickerStore()
-    private let packOrder = KeyboardPackOrderStore()
-    private static var imageCacheGeneration: String?
-    private static var cachedLibrary: LibraryContents?
-    private static var attemptedInitialRead = false
     private var allSections: [[Sticker]] = []
-    private var allStickerCount = 0
-    private var contentVersion = 0
-    private var preparedVersion = -1
-    private var preparedSelection: KeyboardSelection?
-    private var preparedRecent: [String] = []
-    private(set) var tabsRevision = 0
-    private(set) var selectionRevision = 0
+    private var canPrune = false
+    /// Set while a dragged pack is shown in a place that is not saved yet.
+    private var packsBeforeMove: [PackManifestV1]?
 
-    private(set) var selectedSections: [[Sticker]] = []
-    private(set) var stickerCount = 0
+    private let defaults: UserDefaults
+    private let selectionStore: KeyboardSelectionStore
+    private let recent: RecentStickerStore
+    private let packOrder: KeyboardPackOrderStore
+    private let scroll: KeyboardScrollStore
+    private let cache: KeyboardLibraryCache
+
+    init(defaults: UserDefaults = .standard, selectionStore: KeyboardSelectionStore? = nil,
+         cache: KeyboardLibraryCache? = nil) {
+        self.defaults = defaults
+        self.selectionStore = selectionStore ?? KeyboardSelectionStore()
+        self.cache = cache ?? .shared
+        recent = RecentStickerStore(defaults: defaults)
+        packOrder = KeyboardPackOrderStore(defaults: defaults)
+        scroll = KeyboardScrollStore(defaults: defaults)
+    }
+
     var hasRecentStickers: Bool { !recent.ids.isEmpty }
-    var libraryForReload: LibraryContents? { Self.cachedLibrary }
+    var libraryForReload: LibraryContents? { cache.contents }
 
-    func shouldInvalidateImageCache(for generation: String?) -> Bool {
-        let previous = Self.imageCacheGeneration
-        Self.imageCacheGeneration = generation
-        return previous != nil && previous != generation
+    // MARK: Lists
+
+    var tabs: [PackTab] {
+        [PackTab(selection: .all, title: "전체"), PackTab(selection: .recent, title: "최근 사용")]
+            + packs.map { PackTab(selection: .pack($0.id), title: $0.title, cover: stickers[$0.id]?.first) }
     }
 
-    private func scrollKey(for selection: KeyboardSelection) -> String {
+    func sections(for selection: KeyboardSelection) -> [[Sticker]] {
         switch selection {
-        case .all: return "keyboard.scroll.v1.all"
-        case .recent: return "keyboard.scroll.v1.recent"
-        case .pack(let id): return "keyboard.scroll.v1.pack." + id
+        case .all: allSections
+        case .recent: [recent.ids.compactMap { byStickerID[$0] }]
+        case .pack(let id): [stickers[id] ?? []]
         }
     }
 
-    func saveScrollOffset(_ offset: Double, for selection: KeyboardSelection? = nil) {
-        guard offset.isFinite else { return }
-        UserDefaults.standard.set(max(0, offset), forKey: scrollKey(for: selection ?? self.selection))
+    var stickerCount: Int { sections(for: selection).reduce(0) { $0 + $1.count } }
+
+    private func updateAllSections() {
+        allSections = packs.compactMap { stickers[$0.id] }.filter { !$0.isEmpty }
     }
 
-    func scrollOffset(for selection: KeyboardSelection) -> Double {
-        let value = UserDefaults.standard.double(forKey: scrollKey(for: selection))
-        return value.isFinite ? max(0, value) : 0
-    }
+    // MARK: Selection and position
 
-    /// Offsets are keyed by pack. A pack that is gone, or reinstalled later, starts at the top.
-    private func removeScrollOffsets(keeping packIDs: Set<String>) {
-        let defaults = UserDefaults.standard, prefix = scrollKey(for: .pack(""))
-        for key in defaults.dictionaryRepresentation().keys
-        where key.hasPrefix(prefix) && !packIDs.contains(String(key.dropFirst(prefix.count))) {
-            defaults.removeObject(forKey: key)
-        }
-    }
+    func select(_ selection: KeyboardSelection) { self.selection = selection }
+
+    func persistSelection(_ selection: KeyboardSelection) { selectionStore.save(selection) }
 
     func restoreSelection() { selection = selectionStore.selection }
 
+    func savePosition(_ position: GridPosition, for selection: KeyboardSelection? = nil) {
+        scroll.save(position, for: selection ?? self.selection)
+    }
+
+    func position(for selection: KeyboardSelection) -> GridPosition { scroll.position(for: selection) }
+
+    // MARK: Preferences
+
     func applyAppResetIfNeeded() {
         guard let epoch = UserDefaults(suiteName: LibraryReader.appGroup)?.string(forKey: "appResetEpoch"),
-              UserDefaults.standard.string(forKey: "appliedResetEpoch") != epoch else { return }
+              defaults.string(forKey: "appliedResetEpoch") != epoch else { return }
         recent.clear()
         packOrder.reset()
-        removeScrollOffsets(keeping: [])
-        for selection in [KeyboardSelection.all, .recent] {
-            UserDefaults.standard.removeObject(forKey: scrollKey(for: selection))
-        }
+        scroll.reset()
+        persistSelection(.all)
         select(.all)
-        UserDefaults.standard.set(epoch, forKey: "appliedResetEpoch")
+        defaults.set(epoch, forKey: "appliedResetEpoch")
     }
 
     @discardableResult
@@ -92,18 +99,20 @@ final class KeyboardState {
         return selectionChanged || historyChanged || orderChanged
     }
 
+    // MARK: Library
+
     @discardableResult
     func restoreLibrary() -> Bool {
         let contents: LibraryContents
         let allowPruning: Bool
-        if let cached = Self.cachedLibrary {
+        if let cached = cache.contents {
             contents = cached
             allowPruning = false
         } else {
             // A failed first read must fall back to reloadLibrary's off-main
             // retry, including when viewWillAppear follows viewDidLoad.
-            guard !Self.attemptedInitialRead else { reportReloadFailure(); return false }
-            Self.attemptedInitialRead = true
+            guard !cache.attemptedFirstRead else { reportReloadFailure(); return false }
+            cache.attemptedFirstRead = true
             // Restore metadata before presentation without scanning every asset.
             // Sticker validates only the files requested by the visible UI/copy.
             // Later appearances reuse memory and check publications off-main.
@@ -121,107 +130,92 @@ final class KeyboardState {
             ? "설치한 스티커가 없어요. 앱에서 Telegram 팩을 추가해 주세요." : nil)
     }
 
+    /// Returns whether anything on screen can differ.
     @discardableResult
     func acceptLibrary(_ contents: LibraryContents, allowPruning: Bool = true) -> Bool {
         let snapshot = contents.snapshot
-        let note = note(for: snapshot)
+        let previousNote = libraryNote, previousSelection = selection
+        let previousRecent = recent.ids, previousOrder = packs.map(\.id)
         let changed = libraryRevision != snapshot.revision || cacheGeneration != snapshot.cacheGeneration
-        let noteChanged = libraryNote != note
-        let previousSelection = selection
-        let previousRecent = recent.ids
-        let previousTabsRevision = tabsRevision
-        Self.cachedLibrary = contents
-        reader = contents.reader
+        cache.contents = contents
         libraryRevision = snapshot.revision
         cacheGeneration = snapshot.cacheGeneration
+        libraryNote = note(for: snapshot)
         libraryPacks = snapshot.packs
-        prepared = contents.stickers
+        stickers = contents.stickers
         byStickerID = contents.byStickerID
-        canPruneHistory = allowPruning && snapshot.warnings.isEmpty
-        if canPruneHistory {
+        // An unreadable pack is missing from this snapshot but still installed.
+        canPrune = allowPruning && snapshot.warnings.isEmpty
+        if canPrune {
             recent.prune(available: contents.stickerIDs)
-            if changed { removeScrollOffsets(keeping: Set(snapshot.packs.map(\.id))) }
+            if changed { scroll.prune(keeping: Set(snapshot.packs.map(\.id))) }
         }
-        let previousOrder = packs.map(\.id)
         restorePackOrder()
-        if changed, previousOrder == packs.map(\.id) { rebuildSections() }
+        return changed || libraryNote != previousNote || selection != previousSelection
+            || recent.ids != previousRecent || packs.map(\.id) != previousOrder
+    }
+
+    @discardableResult
+    func reportReloadFailure() -> String {
+        let note = "공유 목록을 갱신하지 못했어요. 메인 앱에서 확인해 주세요."
         libraryNote = note
-        return changed || noteChanged || selection != previousSelection || recent.ids != previousRecent
-            || tabsRevision != previousTabsRevision
+        return note
     }
 
-    private func rebuildSections() {
-        allSections = packs.compactMap { pack in
-            guard let items = prepared[pack.id], !items.isEmpty else { return nil }
-            return items
-        }
-        allStickerCount = allSections.reduce(0) { $0 + $1.count }
-        contentVersion += 1
-        tabsRevision += 1
+    /// True once after the app cleared its caches.
+    func takeImageInvalidation() -> Bool {
+        defer { cache.imageGeneration = cacheGeneration }
+        return cache.imageGeneration != nil && cache.imageGeneration != cacheGeneration
     }
 
-    func restorePackOrder() {
-        let byID = Dictionary(uniqueKeysWithValues: libraryPacks.map { ($0.id, $0) })
-        let ordered = packOrder.orderedIDs(available: libraryPacks.map(\.id), prune: canPruneHistory).compactMap { byID[$0] }
-        let changed = packs.map(\.id) != ordered.map(\.id)
-        packs = ordered
-        if changed { rebuildSections() }
-        if case .pack(let id) = selection, !packs.contains(where: { $0.id == id }), canPruneHistory { select(.all) }
-    }
-
-    func reportReloadFailure() { libraryNote = "공유 목록을 갱신하지 못했어요. 메인 앱에서 확인해 주세요." }
-
-    func select(_ selection: KeyboardSelection, persist: Bool = true) {
-        if persist { selectionStore.save(selection) }
-        self.selection = selection
-    }
-
-    func persistSelection(_ selection: KeyboardSelection) { selectionStore.save(selection) }
-
-    func sections(for selection: KeyboardSelection) -> [[Sticker]] {
-        switch selection {
-        case .all: return allSections
-        case .recent: return [recent.ids.compactMap { byStickerID[$0] }]
-        case .pack(let id): return [prepared[id] ?? []]
-        }
-    }
-
-    func prepareSelection() {
-        let recentIDs = selection == .recent ? recent.ids : []
-        guard preparedSelection != selection || preparedVersion != contentVersion || preparedRecent != recentIDs else { return }
-        preparedSelection = selection
-        preparedVersion = contentVersion
-        preparedRecent = recentIDs
-        selectedSections = sections(for: selection)
-        stickerCount = selection == .all ? allStickerCount : selectedSections.reduce(0) { $0 + $1.count }
-        selectionRevision += 1
-    }
+    // MARK: Copies
 
     func recordCopy(_ id: String) { recent.record(id); lastCopiedID = id }
     func clearCopiedSticker() { lastCopiedID = nil }
     func clearHistory() { recent.clear(); clearCopiedSticker() }
-    func resetPackOrder() { packOrder.reset() }
 
+    // MARK: Pack order
+
+    func restorePackOrder() {
+        let byID = Dictionary(uniqueKeysWithValues: libraryPacks.map { ($0.id, $0) })
+        packs = packOrder.orderedIDs(available: libraryPacks.map(\.id), prune: canPrune).compactMap { byID[$0] }
+        updateAllSections()
+        if canPrune, case .pack(let id) = selection, byID[id] == nil {
+            persistSelection(.all)
+            select(.all)
+        }
+    }
+
+    func resetPackOrder() {
+        packOrder.reset()
+        restorePackOrder()
+    }
+
+    /// Shows a dragged pack in its new place. `finishPackMove` keeps or reverts it.
     func previewPackMove(from source: Int, to target: Int) {
+        if packsBeforeMove == nil { packsBeforeMove = packs }
         let pack = packs.remove(at: source)
         packs.insert(pack, at: target)
     }
 
+    /// Returns whether a new order was saved.
     @discardableResult
-    func finishPackMove(original: [PackManifestV1], commit: Bool) -> Bool {
-        defer { rebuildSections() }
-        let changed = packs.map(\.id) != original.map(\.id)
-        if commit, changed, packOrder.reorder(packs.map(\.id), available: original.map(\.id)) { return true }
-        packs = original
-        return false
+    func finishPackMove(commit: Bool) -> Bool {
+        guard let original = packsBeforeMove else { return false }
+        packsBeforeMove = nil
+        let order = packs.map(\.id), previous = original.map(\.id)
+        guard commit, order != previous, packOrder.reorder(order, available: previous) else {
+            packs = original
+            return false
+        }
+        updateAllSections()
+        return true
     }
 
     @discardableResult
     func movePack(_ id: String, offset: Int) -> Bool {
         guard packOrder.move(id, offset: offset, available: packs.map(\.id)) else { return false }
-        let byID = Dictionary(uniqueKeysWithValues: packs.map { ($0.id, $0) })
-        packs = packOrder.orderedIDs(available: packs.map(\.id)).compactMap { byID[$0] }
-        rebuildSections()
+        restorePackOrder()
         return true
     }
 }

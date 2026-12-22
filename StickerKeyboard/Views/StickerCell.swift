@@ -1,10 +1,16 @@
 import UIKit
+#if KEYBOARD_TEST_SUPPORT
+@testable import TelegramSticker
+#endif
 
 final class StickerCell: UICollectionViewCell {
     static let reuseID = "StickerCell"
     private let imageView = GIFPlaybackView()
     private var playbackURL: URL?
+    /// The size of the poster, so the picture stays as sharp when it starts to move.
+    private var pixels = 160
     private var configuredSticker: Sticker?
+    var stickerID: String? { configuredSticker?.id }
     var hasDisplayedImage: Bool { imageView.image != nil }
     var imageTask: Task<Void, Never>?
     var playbackTask: Task<Void, Never>?
@@ -42,7 +48,7 @@ final class StickerCell: UICollectionViewCell {
 
     required init?(coder: NSCoder) { super.init(coder: coder) }
 
-    func configure(sticker: Sticker, image: UIImage?, copied: Bool) {
+    func configure(sticker: Sticker, image: UIImage?, pixels: Int, copied: Bool) {
         imageTask?.cancel(); imageTask = nil
         playbackTask?.cancel(); playbackTask = nil
         imageToken = UUID()
@@ -51,16 +57,17 @@ final class StickerCell: UICollectionViewCell {
         // The controller resolves/revalidates playback off-main for this token.
         if configuredSticker != sticker { playbackURL = nil }
         configuredSticker = sticker
-        imageView.configure(url: playbackURL, poster: image)
+        self.pixels = pixels
+        imageView.configure(url: playbackURL, poster: image, pixels: pixels)
         accessibilityLabel = "\(sticker.detail), \(sticker.name)"
-        accessibilityHint = !sticker.isAnimated ? "탭하면 PNG 이미지를 복사합니다." : "탭하면 GIF를 복사합니다. 길게 눌러 정적 PNG를 선택할 수 있습니다."
+        accessibilityHint = sticker.isAnimated ? "탭하면 GIF를 복사해요. 길게 누르면 정적 PNG를 고를 수 있어요." : "탭하면 PNG를 복사해요."
         accessibilityIdentifier = "keyboardSticker.\(sticker.id)"
     }
 
     func setPoster(_ image: UIImage?) { imageView.setPoster(image) }
     func setPlaybackURL(_ url: URL?) {
         playbackURL = url
-        imageView.configure(url: url, poster: imageView.image)
+        imageView.configure(url: url, poster: imageView.image, pixels: pixels)
     }
     func setPlaybackPaused(_ value: Bool) { imageView.playbackPaused = value }
     func stopPlayback() {
@@ -68,7 +75,7 @@ final class StickerCell: UICollectionViewCell {
         playbackTask?.cancel(); playbackTask = nil
         imageView.stop()
     }
-    func resumePlayback() { imageView.configure(url: playbackURL, poster: imageView.image) }
+    func resumePlayback() { imageView.configure(url: playbackURL, poster: imageView.image, pixels: pixels) }
 
     func setCopied(_ copied: Bool, animated: Bool = true) {
         guard copied != isCopied else { return }
