@@ -22,10 +22,22 @@ nonisolated enum SystemKeyboardHeight {
         return metrics.letters + (suggestions ? metrics.suggestions : 0)
     }
 
-    /// What `SystemTopGap` is about, where iOS leaves it: above iPhones in portrait, except the
-    /// wide inner screen of an iPhone Duo.
-    static func topGap(screen: CGSize, landscape: Bool, pad: Bool) -> CGFloat {
-        pad || landscape || min(screen.width, screen.height) >= 600 ? 0 : 17
+    /// What to add to the requested height so that the keyboard starts where it does after letters.
+    ///
+    /// Each amount is one pixel short, so that no sum can be mistaken for the height of a system
+    /// keyboard or for the default of an app that has not shown any.
+    static func added(for space: SystemTopGap.Space, pixel: CGFloat) -> CGFloat {
+        switch space {
+        case .letters: 0
+        case .emoji: 17 - 21 + pixel
+        case .none: 17 - pixel
+        }
+    }
+
+    /// Where iOS leaves the space that `SystemTopGap` is about: above iPhones in portrait, except
+    /// the wide inner screen of an iPhone Duo.
+    static func hasTopGap(screen: CGSize, landscape: Bool, pad: Bool) -> Bool {
+        !pad && !landscape && min(screen.width, screen.height) < 600
     }
 
     private static func phone(width: CGFloat, height: CGFloat, landscape: Bool) -> Metrics {

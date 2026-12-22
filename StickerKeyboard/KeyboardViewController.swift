@@ -27,6 +27,8 @@ final class KeyboardViewController: UIInputViewController {
     private var topGap = SystemTopGap(saved: .standard)
     /// Until iOS gives the view its first keyboard size. Before that it has the size of the screen.
     private var awaitsFirstSize = true
+    /// The app is going to the background or the switcher, and takes the keyboard along.
+    private var hostIsLeaving = false
 
     var presentationActive = false
     /// From the start of an appearance until its first frame is complete.
@@ -133,6 +135,8 @@ final class KeyboardViewController: UIInputViewController {
             toast.trailingAnchor.constraint(lessThanOrEqualTo: pager.trailingAnchor, constant: -8)
         ])
 
+        NotificationCenter.default.addObserver(self, selector: #selector(hostWillLeave), name: .NSExtensionHostWillResignActive, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(hostIsBack), name: .NSExtensionHostDidBecomeActive, object: nil)
         // One root height request; the grid fills the actual assigned bounds.
         updateContentMetrics()
         registerForTraitChanges([UITraitPreferredContentSizeCategory.self, UITraitVerticalSizeClass.self]) {
@@ -146,6 +150,9 @@ final class KeyboardViewController: UIInputViewController {
         restoreInitialLibrary()
         pendingScrollRestoration = true
     }
+
+    @objc private func hostWillLeave() { hostIsLeaving = true }
+    @objc private func hostIsBack() { hostIsLeaving = false }
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
@@ -256,6 +263,7 @@ final class KeyboardViewController: UIInputViewController {
         if view.window != nil {
             topGap.disappeared(animated: animated)
             topGap.save(in: .standard)
+            EmojiDetour.shared.leave(animated || hostIsLeaving ? nil : documentID)
         }
         awaitsFirstSize = true
         preparingPresentation = false
@@ -302,41 +310,49 @@ final class KeyboardViewController: UIInputViewController {
         return (screenSize, landscape, idiom == .pad)
     }
 
-    /// The space to add when iOS leaves none.
-    private var missingTopGap: CGFloat {
-        guard topGap.isMissing, !awaitsFirstSize else { return 0 }
-        return systemTopGap
+    /// The text field. UIKit declares it as always present, but it is missing while a keyboard opens,
+    /// and reading the property would then end the process.
+    private var documentID: UUID? {
+        (textDocumentProxy as AnyObject).perform(#selector(getter: UITextDocumentProxy.documentIdentifier))?.takeUnretainedValue() as? UUID
     }
 
-    private var systemTopGap: CGFloat {
+    private func added(for space: SystemTopGap.Space) -> CGFloat {
+        SystemKeyboardHeight.added(for: space, pixel: 1 / max(1, traitCollection.displayScale))
+    }
+
+    /// What makes up for the space iOS leaves above: more when there is none, less when there is too much.
+    private var addedHeight: CGFloat {
         let geometry = screenGeometry
-        let gap = SystemKeyboardHeight.topGap(screen: geometry.size, landscape: geometry.landscape, pad: geometry.pad)
-        return gap > 0 ? gap - 1 / max(1, traitCollection.displayScale) : 0
+        guard !awaitsFirstSize, SystemKeyboardHeight.hasTopGap(screen: geometry.size, landscape: geometry.landscape, pad: geometry.pad) else { return 0 }
+        return added(for: topGap.space)
     }
 
     private func noticeFirstSize() {
         let height = view.bounds.height, geometry = screenGeometry
         guard awaitsFirstSize, view.window != nil, height > 0, height < geometry.size.height * 0.9 else { return }
         awaitsFirstSize = false
-        let gap = systemTopGap
-        guard gap > 0 else { return }
-        topGap.appeared(at: height, usual: [true, false].map {
-            SystemKeyboardHeight.requested(screen: geometry.size, landscape: false, pad: false, suggestions: $0)
-        }, added: gap)
+        let afterEmoji = EmojiDetour.shared.comeBack(to: documentID)
+        guard SystemKeyboardHeight.hasTopGap(screen: geometry.size, landscape: geometry.landscape, pad: geometry.pad) else {
+            topGap.appearedWithoutSpace(afterEmoji: afterEmoji)
+            return
+        }
+        topGap.appeared(at: height, usual: [true, false].map(systemKeyboardHeight), added: added, afterEmoji: afterEmoji)
     }
 
-    private var preferredKeyboardHeight: CGFloat { systemKeyboardHeight + missingTopGap }
+    private var preferredKeyboardHeight: CGFloat { systemKeyboardHeight + addedHeight }
 
     private var systemKeyboardHeight: CGFloat {
-        let accessible = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
-        let geometry = screenGeometry
         // The system keyboard drops its suggestion bar when a field turns off both. For links,
         // turning off autocorrection is enough.
         let proxy = textDocumentProxy
-        let suggestions = proxy.autocorrectionType != .no || (proxy.spellCheckingType != .no && proxy.keyboardType != .URL)
+        return systemKeyboardHeight(suggestions: proxy.autocorrectionType != .no || (proxy.spellCheckingType != .no && proxy.keyboardType != .URL))
+    }
+
+    private func systemKeyboardHeight(suggestions: Bool) -> CGFloat {
+        let geometry = screenGeometry
         let height = SystemKeyboardHeight.requested(screen: geometry.size, landscape: geometry.landscape,
                                                     pad: geometry.pad, suggestions: suggestions)
-        return accessible ? max(380, height) : height
+        return traitCollection.preferredContentSizeCategory.isAccessibilityCategory ? max(380, height) : height
     }
 
     private func updateContentMetrics() {
@@ -345,7 +361,7 @@ final class KeyboardViewController: UIInputViewController {
         }
         // In portrait, iOS leaves space above an iPhone extension. Only add it when it is missing.
         let geometry = screenGeometry
-        topInset?.constant = geometry.pad || geometry.landscape ? outerInset : missingTopGap
+        topInset?.constant = geometry.pad || geometry.landscape ? outerInset : max(0, addedHeight)
         images.maximumPixelSize = traitCollection.preferredContentSizeCategory.isAccessibilityCategory ? 256 : 160
         updateSwitchKey()
         pager.invalidateGrids()

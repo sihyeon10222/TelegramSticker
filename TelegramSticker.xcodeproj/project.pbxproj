@@ -26,6 +26,7 @@
 		BC3000020000000000000014 /* StickerKeyboard/Views/StickerCell.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC3000010000000000000014 /* StickerKeyboard/Views/StickerCell.swift */; };
 		BC3000020000000000000015 /* StickerKeyboard/Views/KeyboardMotion.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC3000010000000000000015 /* StickerKeyboard/Views/KeyboardMotion.swift */; };
 		BC3000020000000000000016 /* StickerKeyboard/State/SystemTopGap.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC3000010000000000000016 /* StickerKeyboard/State/SystemTopGap.swift */; };
+		BC3000020000000000000017 /* StickerKeyboard/State/EmojiDetour.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC3000010000000000000017 /* StickerKeyboard/State/EmojiDetour.swift */; };
 		DD5000000000000000000002 /* MacDesktop/DesktopBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD5000000000000000000001 /* MacDesktop/DesktopBridge.swift */; platformFilter = maccatalyst; };
 		DD500000000000000000000D /* StickerBridgeDesktop.bundle in Embed Mac Desktop */ = {isa = PBXBuildFile; fileRef = DD5000000000000000000003 /* StickerBridgeDesktop.bundle */; platformFilter = maccatalyst; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		DD6000020000000000000001 /* MacDesktop/DesktopBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD5000000000000000000001 /* MacDesktop/DesktopBridge.swift */; };
@@ -107,6 +108,7 @@
 		BC3000010000000000000014 /* StickerKeyboard/Views/StickerCell.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StickerKeyboard/Views/StickerCell.swift; sourceTree = SOURCE_ROOT; };
 		BC3000010000000000000015 /* StickerKeyboard/Views/KeyboardMotion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StickerKeyboard/Views/KeyboardMotion.swift; sourceTree = SOURCE_ROOT; };
 		BC3000010000000000000016 /* StickerKeyboard/State/SystemTopGap.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StickerKeyboard/State/SystemTopGap.swift; sourceTree = SOURCE_ROOT; };
+		BC3000010000000000000017 /* StickerKeyboard/State/EmojiDetour.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StickerKeyboard/State/EmojiDetour.swift; sourceTree = SOURCE_ROOT; };
 		DD5000000000000000000001 /* MacDesktop/DesktopBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacDesktop/DesktopBridge.swift; sourceTree = SOURCE_ROOT; };
 		DD5000000000000000000003 /* StickerBridgeDesktop.bundle */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; path = StickerBridgeDesktop.bundle; sourceTree = BUILT_PRODUCTS_DIR; };
 		DD6000010000000000000002 /* MacDesktop/Picker/PickerModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacDesktop/Picker/PickerModel.swift; sourceTree = SOURCE_ROOT; };
@@ -238,6 +240,7 @@
 				BC3000010000000000000014 /* StickerKeyboard/Views/StickerCell.swift */,
 				BC3000010000000000000015 /* StickerKeyboard/Views/KeyboardMotion.swift */,
 				BC3000010000000000000016 /* StickerKeyboard/State/SystemTopGap.swift */,
+				BC3000010000000000000017 /* StickerKeyboard/State/EmojiDetour.swift */,
 			);
 			name = "Keyboard test sources";
 			sourceTree = "<group>";
@@ -469,6 +472,7 @@
 				BC3000020000000000000014 /* StickerKeyboard/Views/StickerCell.swift in Sources */,
 				BC3000020000000000000015 /* StickerKeyboard/Views/KeyboardMotion.swift in Sources */,
 				BC3000020000000000000016 /* StickerKeyboard/State/SystemTopGap.swift in Sources */,
+				BC3000020000000000000017 /* StickerKeyboard/State/EmojiDetour.swift in Sources */,
 			);
 		};
 		1C6F08353078037600577D61 /* Sources */ = {
@@ -548,7 +552,7 @@
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 18;
+				CURRENT_PROJECT_VERSION = 19;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				DEVELOPMENT_TEAM = RKQCX265PQ;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -570,7 +574,7 @@
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 27.0;
 				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
-				MARKETING_VERSION = 1.1.3;
+				MARKETING_VERSION = 1.1.4;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;
@@ -615,7 +619,7 @@
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 18;
+				CURRENT_PROJECT_VERSION = 19;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = RKQCX265PQ;
 				ENABLE_NS_ASSERTIONS = NO;
@@ -631,7 +635,7 @@
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 27.0;
 				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
-				MARKETING_VERSION = 1.1.3;
+				MARKETING_VERSION = 1.1.4;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
 				SDKROOT = iphoneos;
