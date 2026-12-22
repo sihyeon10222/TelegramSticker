@@ -2,6 +2,11 @@ import UIKit
 import os
 import Darwin
 
+/// UIScreen.main is deprecated in favor of a window's screen, which a keyboard
+/// does not have yet when UIKit asks for its first height.
+private protocol MainScreenProviding { static var main: UIScreen { get } }
+extension UIScreen: MainScreenProviding {}
+
 final class KeyboardViewController: UIInputViewController,
                                     UICollectionViewDataSource,
                                     UICollectionViewDelegate, UIGestureRecognizerDelegate {
@@ -20,7 +25,11 @@ final class KeyboardViewController: UIInputViewController,
         let persistent: Bool
     }
     var pendingLibrary: PendingLibrary?
-    var playbackSuspended = false
+    /// Independent reasons: finishing a copy must not restart playback that a
+    /// memory warning or a hidden keyboard stopped, and the reverse.
+    enum PlaybackSuspension { case hidden, memoryWarning, copying }
+    var playbackSuspensions: Set<PlaybackSuspension> = []
+    var playbackSuspended: Bool { !playbackSuspensions.isEmpty }
     typealias Selection = KeyboardSelection
     var dragSession: PackDragSession?
     var dragDisplayLink: CADisplayLink?
@@ -307,7 +316,7 @@ final class KeyboardViewController: UIInputViewController,
         loadTask?.cancel()
         loadTask = nil
         pendingLibrary = nil
-        copyTask?.cancel()
+        cancelPendingCopy()
         // Restore the selected library before presentation; subsequent disk
         // changes arrive asynchronously without replacing unchanged content.
         // A retained controller may be older than another controller in this process.
@@ -332,7 +341,7 @@ final class KeyboardViewController: UIInputViewController,
             prepareFirstPresentationPosters()
             prepareVisibleTabPosters()
         }
-        playbackSuspended = false
+        playbackSuspensions.removeAll()
         updatePlaybackState()
         reloadLibrary()
     }
@@ -421,9 +430,9 @@ final class KeyboardViewController: UIInputViewController,
         if state.libraryRevision != nil, !pendingScrollRestoration { state.saveScrollOffset(Double(collectionView.contentOffset.y)) }
         for button in tabButtons.values { button.posterTask?.cancel(); button.posterTask = nil }
         loadGeneration += 1
-        playbackSuspended = true
+        playbackSuspensions.insert(.hidden)
         updatePlaybackState()
-        copyTask?.cancel()
+        cancelPendingCopy()
         collectionView.setContentOffset(collectionView.contentOffset, animated: false)
         tabScroll.setContentOffset(tabScroll.contentOffset, animated: false)
         cancelPaging()
@@ -435,18 +444,22 @@ final class KeyboardViewController: UIInputViewController,
     override func didReceiveMemoryWarning() {
         super.didReceiveMemoryWarning()
         images.removeAll()
-        playbackSuspended = true
+        playbackSuspensions.insert(.memoryWarning)
         updatePlaybackState()
         Task { await GIFFrameDecoder.shared.clear(); await StickerThumbnailDecoder.shared.clear() }
     }
+
+    private static var mainScreenSize: CGSize { (UIScreen.self as MainScreenProviding.Type).main.bounds.size }
 
     var preferredKeyboardHeight: CGFloat {
         let accessible = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
         // Initial traits and the host's provisional keyboard width can describe
         // the previous keyboard. Neither should select a temporary smaller size.
+        // Before a window exists (loadView, the first fitting pass) only the main
+        // screen is known. The view's own bounds are the keyboard, not the screen:
+        // using them requested the portrait height first in landscape.
         let screenSize = viewIfLoaded?.window?.windowScene?.screen.bounds.size
-            ?? viewIfLoaded?.bounds.size
-            ?? .zero
+            ?? Self.mainScreenSize
         let orientation = viewIfLoaded?.window?.windowScene?.effectiveGeometry.interfaceOrientation
         let landscape = orientation.map { $0 == .unknown
             ? screenSize.width > screenSize.height : $0.isLandscape }

@@ -119,13 +119,14 @@ extension KeyboardViewController {
                 settlingSelection = target
                 state.persistSelection(target)
             }
+            if UIAccessibility.isReduceMotionEnabled { cancelPaging(); return }
             let destination = commit ? direction * width : 0
             let remaining = destination - collectionView.transform.tx
             let velocity = abs(remaining) > 1 ? max(-20, min(20, speed / remaining)) : 0
             let timing = UISpringTimingParameters(mass: 1, stiffness: 300, damping: 34,
                                                   initialVelocity: CGVector(dx: velocity, dy: 0))
-            let animator = UIViewPropertyAnimator(duration: UIAccessibility.isReduceMotionEnabled ? 0 : 0.55,
-                                                   timingParameters: timing)
+            // The spring computes its own duration.
+            let animator = UIViewPropertyAnimator(duration: 0, timingParameters: timing)
             animator.addAnimations {
                 self.collectionView.transform = CGAffineTransform(translationX: destination, y: 0)
                 self.pagingPreview.transform = commit ? .identity : CGAffineTransform(translationX: -direction * width, y: 0)

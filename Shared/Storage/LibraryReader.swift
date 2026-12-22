@@ -2,6 +2,7 @@ import Foundation
 
 nonisolated struct LibraryReader: Sendable {
     static let appGroup = "group.com.sihyeon.TelegramSticker"
+    static let maximumPacks = 1_000
     let root: URL
     private let rootPath: String
 
@@ -71,7 +72,7 @@ nonisolated struct LibraryReader: Sendable {
         do { index = try JSONDecoder().decode(LibraryIndexV1.self, from: data) }
         catch { throw LibraryError.invalidIndex }
         guard index.schemaVersion == 1 else { throw LibraryError.unsupportedVersion }
-        guard index.packs.count <= 1_000, Set(index.packs.map(\.id)).count == index.packs.count else {
+        guard index.packs.count <= Self.maximumPacks, Set(index.packs.map(\.id)).count == index.packs.count else {
             throw LibraryError.invalidIndex
         }
         for pack in index.packs {
@@ -103,6 +104,18 @@ nonisolated struct LibraryReader: Sendable {
         }
         let snapshot = try snapshot(index: index, resolvingFiles: false, checkedDirectories: &checkedDirectories)
         return LibraryContents(reader: self, snapshot: snapshot)
+    }
+
+    /// Reads one manifest. Installing or updating a pack must not decode the whole library.
+    func pack(id: String) throws -> PackManifestV1? {
+        var checkedDirectories = Set<String>()
+        var index = try index(checkedDirectories: &checkedDirectories)
+        index.packs.removeAll { $0.id != id }
+        guard !index.packs.isEmpty else { return nil }
+        guard let pack = try snapshot(index: index, resolvingFiles: false, checkedDirectories: &checkedDirectories).packs.first else {
+            throw LibraryError.invalidIndex
+        }
+        return pack
     }
 
     private func snapshot(index: LibraryIndexV1, resolvingFiles: Bool, checkedDirectories: inout Set<String>) throws -> LibrarySnapshot {

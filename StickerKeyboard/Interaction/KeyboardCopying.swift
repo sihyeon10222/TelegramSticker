@@ -3,19 +3,28 @@ import os
 
 extension KeyboardViewController {
     func copySticker(_ sticker: Sticker, asPNG: Bool = false) {
-        copyTask?.cancel()
+        cancelPendingCopy()
         guard hasFullAccess else { performCopy(sticker, asPNG: asPNG); return }
         if !asPNG, let url = sticker.animationURL,
            (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0 > 8 * 1024 * 1024 {
             // Release regenerable frames before a large clipboard transfer; this is not a size limit.
-            playbackSuspended = true; updatePlaybackState(); images.removeAll()
+            playbackSuspensions.insert(.copying); updatePlaybackState(); images.removeAll()
             copyTask = Task { [weak self] in
                 await GIFFrameDecoder.shared.clear(); await StickerThumbnailDecoder.shared.clear()
                 guard let self, !Task.isCancelled else { return }
                 self.performCopy(sticker, asPNG: asPNG)
-                self.playbackSuspended = false; self.updatePlaybackState()
+                self.copyTask = nil
+                self.playbackSuspensions.remove(.copying); self.updatePlaybackState()
             }
         } else { performCopy(sticker, asPNG: asPNG) }
+    }
+
+    /// A cancelled transfer never reaches its own cleanup, so the caller that
+    /// cancels it also releases the playback it paused.
+    func cancelPendingCopy() {
+        copyTask?.cancel()
+        copyTask = nil
+        if playbackSuspensions.remove(.copying) != nil { updatePlaybackState() }
     }
 
     func performCopy(_ sticker: Sticker, asPNG: Bool = false) {
@@ -33,7 +42,7 @@ extension KeyboardViewController {
             for cell in collectionView.visibleCells.compactMap({ $0 as? StickerCell }) {
                 cell.setCopied(cell.accessibilityIdentifier == "keyboardSticker." + sticker.id)
             }
-            moreButton.menu = UIMenu(children: [clearHistoryAction(), resetOrderAction()])
+            moreButton.menu = manageMenu()
         }
         showMessage("✓ 복사됨 · 채팅창에서 붙여넣기", copied: true)
     }

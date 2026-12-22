@@ -1,7 +1,7 @@
 import Foundation
 
 nonisolated enum LibraryError: Error, LocalizedError {
-    case unavailable, invalidIndex, unsupportedVersion, unsafePath, duplicatePack, invalidImage, invalidOrder
+    case unavailable, invalidIndex, unsupportedVersion, unsafePath, duplicatePack, invalidImage, invalidOrder, tooManyPacks
     var errorDescription: String? {
         switch self {
         case .unavailable: "공유 저장소에 접근할 수 없어요. 앱과 키보드의 App Group 서명을 확인해 주세요."
@@ -10,6 +10,7 @@ nonisolated enum LibraryError: Error, LocalizedError {
         case .unsafePath: "안전하지 않은 파일 경로를 차단했어요."
         case .duplicatePack: "이미 설치한 팩이에요."
         case .invalidImage: "손상되었거나 지원하지 않는 PNG·GIF예요."
+        case .tooManyPacks: "팩은 \(LibraryReader.maximumPacks)개까지 설치할 수 있어요. 사용하지 않는 팩을 삭제한 뒤 다시 시도해 주세요."
         case .invalidOrder: "팩 목록이 바뀌었어요. 새로고침 후 다시 시도해 주세요."
         }
     }

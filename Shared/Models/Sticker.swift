@@ -21,7 +21,8 @@ struct Sticker: Identifiable, Equatable, Sendable {
         var identity: String {
             switch self {
             case .direct(let url): return url.path
-            case .library(let root, let path): return root.appendingPathComponent(path).path
+            // appendingPathComponent(_:) stats the file to decide on a trailing slash.
+            case .library(let root, let path): return root.path + "/" + path
             }
         }
 

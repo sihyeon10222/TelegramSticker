@@ -89,11 +89,21 @@ extension KeyboardViewController {
             .filter({ $0.convert($0.bounds, to: tabScroll).intersects(tabScroll.bounds) }).prefix(24) {
             guard !button.posterReady, let id = button.packID,
                   let cover = state.prepared[id]?.first,
-                  let poster = images.thumbnail(for: cover, pixels: 22) else { continue }
+                  let poster = images.thumbnail(for: cover, pixels: tabIconPixels) else { continue }
             button.posterTask?.cancel(); button.posterTask = nil
-            button.configuration?.image = poster.withRenderingMode(.alwaysOriginal)
+            button.configuration?.image = tabIcon(poster)
             button.posterReady = true
         }
+    }
+
+    private static let tabIconPoints: CGFloat = 22
+    private var tabIconPixels: Int { Int((Self.tabIconPoints * max(1, traitCollection.displayScale)).rounded()) }
+
+    /// Shared thumbnails carry a scale of 1, so a sharper decode would also grow the tab.
+    private func tabIcon(_ poster: UIImage) -> UIImage {
+        guard let image = poster.cgImage else { return poster.withRenderingMode(.alwaysOriginal) }
+        let scale = CGFloat(max(image.width, image.height)) / Self.tabIconPoints
+        return UIImage(cgImage: image, scale: max(1, scale), orientation: .up).withRenderingMode(.alwaysOriginal)
     }
 
     func prepareVisibleTabPosters() {
@@ -105,17 +115,18 @@ extension KeyboardViewController {
             }
             guard !button.posterReady, button.posterTask == nil,
                   let id = button.packID, let cover = state.prepared[id]?.first else { continue }
-            if let cached = images.cachedThumbnail(for: cover, pixels: 22) {
-                button.configuration?.image = cached.withRenderingMode(.alwaysOriginal)
+            if let cached = images.cachedThumbnail(for: cover, pixels: tabIconPixels) {
+                button.configuration?.image = tabIcon(cached)
                 button.posterReady = true
                 continue
             }
+            let pixels = tabIconPixels
             button.posterTask = Task { @MainActor [weak self, weak button] in
                 guard let self else { return }
-                let image = await self.images.thumbnailAsync(for: cover, pixels: 22)
+                let image = await self.images.thumbnailAsync(for: cover, pixels: pixels)
                 guard let button, !Task.isCancelled, self.presentationActive,
                       button.superview === self.packTabs else { return }
-                if let image { button.configuration?.image = image.withRenderingMode(.alwaysOriginal) }
+                if let image { button.configuration?.image = self.tabIcon(image) }
                 button.posterReady = true
                 button.posterTask = nil
             }

@@ -58,6 +58,15 @@ final class KeyboardState {
         return value.isFinite ? max(0, value) : 0
     }
 
+    /// Offsets are keyed by pack. A pack that is gone, or reinstalled later, starts at the top.
+    private func removeScrollOffsets(keeping packIDs: Set<String>) {
+        let defaults = UserDefaults.standard, prefix = scrollKey(for: .pack(""))
+        for key in defaults.dictionaryRepresentation().keys
+        where key.hasPrefix(prefix) && !packIDs.contains(String(key.dropFirst(prefix.count))) {
+            defaults.removeObject(forKey: key)
+        }
+    }
+
     func restoreSelection() { selection = selectionStore.selection }
 
     func applyAppResetIfNeeded() {
@@ -65,6 +74,10 @@ final class KeyboardState {
               UserDefaults.standard.string(forKey: "appliedResetEpoch") != epoch else { return }
         recent.clear()
         packOrder.reset()
+        removeScrollOffsets(keeping: [])
+        for selection in [KeyboardSelection.all, .recent] {
+            UserDefaults.standard.removeObject(forKey: scrollKey(for: selection))
+        }
         select(.all)
         UserDefaults.standard.set(epoch, forKey: "appliedResetEpoch")
     }
@@ -125,7 +138,10 @@ final class KeyboardState {
         prepared = contents.stickers
         byStickerID = contents.byStickerID
         canPruneHistory = allowPruning && snapshot.warnings.isEmpty
-        if canPruneHistory { recent.prune(available: contents.stickerIDs) }
+        if canPruneHistory {
+            recent.prune(available: contents.stickerIDs)
+            if changed { removeScrollOffsets(keeping: Set(snapshot.packs.map(\.id))) }
+        }
         let previousOrder = packs.map(\.id)
         restorePackOrder()
         if changed, previousOrder == packs.map(\.id) { rebuildSections() }

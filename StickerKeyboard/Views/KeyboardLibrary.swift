@@ -26,7 +26,7 @@ extension KeyboardViewController {
         }
         if displayedTabsRevision == state.tabsRevision, !packTabs.arrangedSubviews.isEmpty {
             updateSelectedTab()
-            moreButton.menu = UIMenu(children: [clearHistoryAction(), resetOrderAction()])
+            moreButton.menu = manageMenu()
             view.setNeedsLayout()
             return
         }
@@ -38,9 +38,7 @@ extension KeyboardViewController {
         let choices: [(Selection, String, String?)] = [(.all, "전체", "square.grid.2x2"),
                                                         (.recent, "최근 사용", "clock")]
             + state.packs.map { (.pack($0.id), $0.title, nil) }
-        moreButton.menu = UIMenu(title: "팩 탭을 길게 잡고 드래그해 순서를 바꾸세요.", children: [
-            clearHistoryAction(), resetOrderAction()
-        ])
+        moreButton.menu = manageMenu()
         for (id, title, symbol) in choices {
             let button = PackTabButton(type: .system)
             var config = UIButton.Configuration.plain()
@@ -92,6 +90,12 @@ extension KeyboardViewController {
         selectedTabIdentifier = selectionIdentifier()
         needsRevealSelectedTab = true
         view.setNeedsLayout()
+    }
+
+    func manageMenu() -> UIMenu {
+        UIMenu(title: "팩 탭을 길게 잡고 드래그해 순서를 바꾸세요.", children: [
+            clearHistoryAction(), resetOrderAction()
+        ])
     }
 
     private func updateSelectedTab() {
