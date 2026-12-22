@@ -7,6 +7,7 @@ struct ContentView: View {
     @AppStorage("hasCompletedOnboarding") private var hasCompletedOnboarding = false
     @State private var router = AppRouter()
     @State private var onboarding = false
+    @State private var scene: UIWindowScene?
     private var notifications: WorkNotifications { .shared }
 
     var body: some View {
@@ -44,7 +45,8 @@ struct ContentView: View {
         .onOpenURL { url in Task { await router.openLinkFile(url) } }
         // Every open window follows, including one that did not show the final button.
         .onChange(of: hasCompletedOnboarding, initial: true) { onboarding = !hasCompletedOnboarding }
-        .task(id: notifications.opened) { await openNotification() }
+        .background { WindowReader(scene: $scene) }
+        .task(id: scene == nil ? nil : notifications.opened) { await openNotification() }
         .modifier(LibrarySync())
         #if targetEnvironment(macCatalyst)
         .focusedSceneValue(\.appRouter, router)
@@ -66,14 +68,15 @@ struct ContentView: View {
     }
 
     private func openNotification() async {
-        guard notifications.opened != nil else { return }
+        guard let scene, let opened = notifications.opened,
+              opened.isMeant(for: ObjectIdentifier(scene), among: Set(UIApplication.shared.connectedScenes.map(ObjectIdentifier.init))) else { return }
         // Our own sheet can be replaced. Onboarding, an alert or a share sheet has to close first.
-        while onboarding || UIApplication.shared.applicationState != .active || (router.sheet == nil && Self.isPresenting) {
+        while onboarding || scene.activationState != .foregroundActive || (router.sheet == nil && isPresenting) {
             do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
         }
-        guard let destination = notifications.opened else { return }
+        guard notifications.opened == opened else { return }
         notifications.opened = nil
-        switch destination {
+        switch opened.destination {
         case .updates:
             router.openLibraryHome()
             router.sheet = .updates(PackUpdatesRequest())
@@ -82,12 +85,9 @@ struct ContentView: View {
             else { router.problem = "지난 최적화 결과를 더는 볼 수 없어요. 팩의 현재 용량은 팩 화면에서 볼 수 있어요." }
         }
     }
-}
 
-extension ContentView {
-    private static var isPresenting: Bool {
-        UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow?.rootViewController?.presentedViewController }.isEmpty == false
-    }
+    /// In this window. What covers another one is no reason to wait.
+    private var isPresenting: Bool { scene?.keyWindow?.rootViewController?.presentedViewController != nil }
 }
 
 /// A screen that already shows a sheet cannot show an alert as well, so the sheet in front does it.

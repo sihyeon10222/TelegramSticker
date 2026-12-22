@@ -60,10 +60,12 @@ final class GalleryPreviewState {
         }
         return item
     }
+    /// Cards still on screen in another window start again.
     func cancelLoading() {
         for restore in restores.values { restore.task.cancel() }
         restores.removeAll()
         for item in items.values { item.cancel() }
+        generation += 1
     }
     /// Pull to refresh: failures wait a minute on their own, but not against the user.
     func retryFailed() {

@@ -7,8 +7,20 @@ import UserNotifications
 final class WorkNotifications: NSObject, UNUserNotificationCenterDelegate {
     static let shared = WorkNotifications()
     enum Destination: Equatable { case updates, optimization(sessionID: String) }
-    /// A notification the user tapped. The window that handles it clears it.
-    var opened: Destination?
+    /// A notification the user tapped.
+    struct Opened: Equatable {
+        let destination: Destination
+        /// The window iOS brings to the front for it.
+        let window: ObjectIdentifier?
+
+        /// Any window answers when that one is not known or has been closed.
+        func isMeant(for window: ObjectIdentifier, among open: Set<ObjectIdentifier>) -> Bool {
+            guard let target = self.window, open.contains(target) else { return true }
+            return target == window
+        }
+    }
+    /// The window that handles it clears it.
+    var opened: Opened?
     private override init() {
         super.init()
         UNUserNotificationCenter.current().delegate = self
@@ -78,8 +90,9 @@ final class WorkNotifications: NSObject, UNUserNotificationCenterDelegate {
         // UIKit performs snapshot/state restoration from this completion callback.
         // The async delegate bridge can invoke it on a cooperative worker thread.
         Task { @MainActor in
-            if isDefaultAction, let session { opened = .optimization(sessionID: session) }
-            else if isDefaultAction, opensPackUpdates { opened = .updates }
+            let window = response.targetScene.map(ObjectIdentifier.init)
+            if isDefaultAction, let session { opened = Opened(destination: .optimization(sessionID: session), window: window) }
+            else if isDefaultAction, opensPackUpdates { opened = Opened(destination: .updates, window: window) }
             completionHandler()
         }
     }
