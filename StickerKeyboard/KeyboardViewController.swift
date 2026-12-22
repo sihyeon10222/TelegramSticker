@@ -60,6 +60,10 @@ final class KeyboardViewController: UIInputViewController,
     var lastTabViewportWidth: CGFloat = 0
     var moreWidth: NSLayoutConstraint?
     let outerInset: CGFloat = 4
+    var topInset: NSLayoutConstraint?
+    let contentStack = UIStackView()
+    let selectionPill = PackTabSelectionView()
+    var toastVisible = false
     var pendingScrollRestoration = false
     var preparingPresentation = false
     var firstPosterInterval: OSSignpostIntervalState?
@@ -165,12 +169,7 @@ final class KeyboardViewController: UIInputViewController,
         // A clear horizontal swipe changes tabs; diagonals let UIKit's vertical scrolling start.
         collectionView.panGestureRecognizer.require(toFail: packSwipe)
         emptyLabel.isHidden = true
-        emptyLabel.text = "최근 사용한 스티커가 없어요. 전체에서 스티커를 복사해 보세요."
-        emptyLabel.font = .preferredFont(forTextStyle: .body)
-        emptyLabel.adjustsFontForContentSizeCategory = true
-        emptyLabel.numberOfLines = 0
-        emptyLabel.textAlignment = .center
-        emptyLabel.textColor = .secondaryLabel
+        styleEmptyLabel(emptyLabel)
         collectionView.backgroundView = emptyLabel
 
         statusLabel.font = .preferredFont(forTextStyle: .caption1)
@@ -206,6 +205,8 @@ final class KeyboardViewController: UIInputViewController,
         packTabs.axis = .horizontal
         packTabs.spacing = 2
         packTabs.translatesAutoresizingMaskIntoConstraints = false
+        selectionPill.isHidden = true
+        tabScroll.addSubview(selectionPill)
         tabScroll.addSubview(packTabs)
         let reorder = UILongPressGestureRecognizer(target: self, action: #selector(handlePackDrag(_:)))
         reorder.minimumPressDuration = 0.35
@@ -262,13 +263,17 @@ final class KeyboardViewController: UIInputViewController,
                 grid.leadingAnchor.constraint(equalTo: gridViewport.leadingAnchor), grid.trailingAnchor.constraint(equalTo: gridViewport.trailingAnchor)
             ])
         }
-        let stack = UIStackView(arrangedSubviews: [topBar, gridViewport])
+        let stack = contentStack
+        stack.addArrangedSubview(topBar)
+        stack.addArrangedSubview(gridViewport)
         stack.axis = .vertical
         stack.spacing = 2
         stack.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(stack)
+        let topInset = stack.topAnchor.constraint(equalTo: view.topAnchor, constant: outerInset)
+        self.topInset = topInset
         NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: view.topAnchor, constant: outerInset),
+            topInset,
             stack.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: outerInset),
             stack.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -outerInset),
             stack.bottomAnchor.constraint(equalTo: view.bottomAnchor)
@@ -365,6 +370,8 @@ final class KeyboardViewController: UIInputViewController,
         super.viewDidLayoutSubviews()
         restoreScrollPositionIfNeeded()
         revealSelectedTabIfNeeded()
+        // A swipe, its settling animation or a dragged tab positions the highlight itself.
+        if pagingTarget == nil, pageAnimator == nil, dragSession == nil { placeSelectionPill() }
         if presentationActive { prepareFirstPresentationPosters() }
         prepareVisibleTabPosters()
     }
@@ -386,17 +393,20 @@ final class KeyboardViewController: UIInputViewController,
             lastTabViewportWidth = tabScroll.bounds.width
             needsRevealSelectedTab = true
         }
-        guard needsRevealSelectedTab,
-              let button = packTabs.arrangedSubviews.first(where: { $0.accessibilityIdentifier == selectionIdentifier() }),
-              button.bounds.width > 0 else { return }
+        guard needsRevealSelectedTab, selectedTabFrame != nil else { return }
         needsRevealSelectedTab = false
-        let rect = button.convert(button.bounds, to: tabScroll)
+        revealSelectedTab()
+    }
+
+    /// Call inside an animation block to scroll the strip along with the highlight.
+    func revealSelectedTab() {
+        guard let rect = selectedTabFrame else { return }
         let minimum = tabScroll.contentOffset.x + 4
         let maximum = tabScroll.contentOffset.x + tabScroll.bounds.width - 4
         if rect.minX < minimum || rect.maxX > maximum {
             let offset = max(0, min(tabScroll.contentSize.width - tabScroll.bounds.width,
                                    rect.midX - tabScroll.bounds.width / 2))
-            tabScroll.setContentOffset(CGPoint(x: offset, y: 0), animated: false)
+            tabScroll.contentOffset = CGPoint(x: offset, y: 0)
         }
     }
 
@@ -451,8 +461,7 @@ final class KeyboardViewController: UIInputViewController,
 
     private static var mainScreenSize: CGSize { (UIScreen.self as MainScreenProviding.Type).main.bounds.size }
 
-    var preferredKeyboardHeight: CGFloat {
-        let accessible = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+    private var screenGeometry: (size: CGSize, landscape: Bool, pad: Bool) {
         // Initial traits and the host's provisional keyboard width can describe
         // the previous keyboard. Neither should select a temporary smaller size.
         // Before a window exists (loadView, the first fitting pass) only the main
@@ -466,11 +475,17 @@ final class KeyboardViewController: UIInputViewController,
             ?? (screenSize.width > screenSize.height)
         let idiom = traitCollection.userInterfaceIdiom == .unspecified
             ? UIDevice.current.userInterfaceIdiom : traitCollection.userInterfaceIdiom
+        return (screenSize, landscape, idiom == .pad)
+    }
+
+    var preferredKeyboardHeight: CGFloat {
+        let accessible = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+        let geometry = screenGeometry
         // The system keyboard drops its suggestion bar only when a field turns off both.
         let proxy = textDocumentProxy
         let suggestions = proxy.autocorrectionType != .no || proxy.spellCheckingType != .no
-        let height = SystemKeyboardHeight.requested(screen: screenSize, landscape: landscape,
-                                                    pad: idiom == .pad, suggestions: suggestions)
+        let height = SystemKeyboardHeight.requested(screen: geometry.size, landscape: geometry.landscape,
+                                                    pad: geometry.pad, suggestions: suggestions)
         return accessible ? max(380, height) : height
     }
 
@@ -478,6 +493,10 @@ final class KeyboardViewController: UIInputViewController,
         if keyboardHeight?.constant != preferredKeyboardHeight {
             keyboardHeight?.constant = preferredKeyboardHeight
         }
+        // In portrait, iOS already leaves 17 pt above an iPhone extension and clips anything
+        // drawn there. Do not add to it.
+        let geometry = screenGeometry
+        topInset?.constant = geometry.pad || geometry.landscape ? outerInset : 0
         images.setMaximumPixelSize(traitCollection.preferredContentSizeCategory.isAccessibilityCategory ? 256 : 160)
         updateSwitchKey()
         collectionView.collectionViewLayout.invalidateLayout()

@@ -115,6 +115,8 @@ extension KeyboardViewController {
 
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
         collectionView.deselectItem(at: indexPath, animated: false)
+        // Tapped while its page was still sliding in: finish the page first.
+        if collectionView === pagingPreview, settlingSelection != nil { cancelPaging() }
         guard collectionView === self.collectionView, let sticker = sticker(at: indexPath, in: collectionView) else { return }
         copySticker(sticker)
     }

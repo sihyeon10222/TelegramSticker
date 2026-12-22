@@ -36,7 +36,10 @@ extension KeyboardViewController {
             return
         }
         state.recordCopy(sticker.id)
-        if state.selection == .recent { applySelection() }
+        if state.selection == .recent {
+            // The copied sticker moves to the front in place.
+            if KeyboardMotion.travels { renderSelection(animated: true) } else { applySelection() }
+        }
         else {
             // Copying must not rebuild the grid under a pending scroll gesture.
             for cell in collectionView.visibleCells.compactMap({ $0 as? StickerCell }) {

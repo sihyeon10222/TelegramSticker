@@ -15,15 +15,44 @@ extension KeyboardViewController {
     }
 
     func showIdleStatus() {
-        toast.isHidden = true
-        statusLabel.text = nil
+        guard toastVisible else { return }
+        toastVisible = false
+        KeyboardMotion.spring(0.3) {
+            self.toast.alpha = 0
+            if KeyboardMotion.travels { self.toast.transform = Self.hiddenToast }
+        } completion: { _ in
+            guard !self.toastVisible else { return }
+            self.toast.isHidden = true
+            self.statusLabel.text = nil
+        }
     }
+
+    private static let hiddenToast = CGAffineTransform(translationX: 0, y: 10).scaledBy(x: 0.96, y: 0.96)
 
     func showMessage(_ message: String, copied: Bool = false, persistent: Bool = false) {
         resetStatusTask?.cancel()
-        statusLabel.text = message
-        statusLabel.textColor = copied ? .label : .secondaryLabel
-        toast.isHidden = false
+        let update = {
+            self.statusLabel.text = message
+            self.statusLabel.textColor = copied ? .label : .secondaryLabel
+            self.view.layoutIfNeeded()
+        }
+        if toastVisible { KeyboardMotion.crossFade(toast, duration: 0.2, update) }
+        else {
+            toastVisible = true
+            UIView.performWithoutAnimation {
+                update()
+                // A toast that is still fading out turns around from where it is.
+                if toast.isHidden {
+                    toast.isHidden = false
+                    toast.alpha = 0
+                    toast.transform = KeyboardMotion.travels ? Self.hiddenToast : .identity
+                }
+            }
+            KeyboardMotion.spring(0.35, bounce: 0.15) {
+                self.toast.alpha = 1
+                self.toast.transform = .identity
+            }
+        }
         UIAccessibility.post(notification: .announcement, argument: message)
         guard !persistent else { return }
         resetStatusTask = Task { @MainActor [weak self] in

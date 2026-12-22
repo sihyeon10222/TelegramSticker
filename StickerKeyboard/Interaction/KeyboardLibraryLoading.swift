@@ -53,10 +53,17 @@ extension KeyboardViewController {
             state.saveScrollOffset(previousOffset, for: previousSelection)
         }
         updateCacheGeneration(state.cacheGeneration)
-        applySelection()
-        if state.stickerCount == 0 { finishFirstPosterMeasurement(outcome: "emptySelection") }
-        pendingScrollRestoration = true
-        restoreScrollPositionIfNeeded()
+        let display = {
+            self.applySelection()
+            if self.state.stickerCount == 0 { self.finishFirstPosterMeasurement(outcome: "emptySelection") }
+            self.pendingScrollRestoration = true
+            self.restoreScrollPositionIfNeeded()
+        }
+        guard presentationActive, !preparingPresentation else { display(); return }
+        KeyboardMotion.crossFade(contentStack) {
+            display()
+            self.view.layoutIfNeeded()
+        }
     }
 
     func prepareFirstPresentationPosters() {
@@ -96,7 +103,7 @@ extension KeyboardViewController {
         }
     }
 
-    private static let tabIconPoints: CGFloat = 22
+    private static let tabIconPoints: CGFloat = 26
     private var tabIconPixels: Int { Int((Self.tabIconPoints * max(1, traitCollection.displayScale)).rounded()) }
 
     /// Shared thumbnails carry a scale of 1, so a sharper decode would also grow the tab.

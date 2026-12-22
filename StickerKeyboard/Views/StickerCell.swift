@@ -9,7 +9,7 @@ final class StickerCell: UICollectionViewCell {
     var imageTask: Task<Void, Never>?
     var playbackTask: Task<Void, Never>?
     private(set) var imageToken = UUID()
-    private let animationBadge = UILabel()
+    private var isCopied = false
     private let copiedBadge = UIImageView(image: UIImage(systemName: "checkmark.circle.fill"))
 
     override init(frame: CGRect) {
@@ -23,20 +23,14 @@ final class StickerCell: UICollectionViewCell {
         copiedBadge.backgroundColor = .systemBackground
         copiedBadge.layer.cornerRadius = 8
         copiedBadge.translatesAutoresizingMaskIntoConstraints = false
+        copiedBadge.alpha = 0
+        copiedBadge.transform = CGAffineTransform(scaleX: 0.3, y: 0.3)
         contentView.addSubview(copiedBadge)
-        animationBadge.text = "GIF"
-        animationBadge.font = .systemFont(ofSize: 8, weight: .semibold)
-        animationBadge.textColor = .secondaryLabel
-        animationBadge.backgroundColor = .secondarySystemBackground
-        animationBadge.translatesAutoresizingMaskIntoConstraints = false
-        contentView.addSubview(animationBadge)
         NSLayoutConstraint.activate([
             copiedBadge.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 3),
             copiedBadge.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -3),
             copiedBadge.widthAnchor.constraint(equalToConstant: 16),
             copiedBadge.heightAnchor.constraint(equalToConstant: 16),
-            animationBadge.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -4),
-            animationBadge.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -3),
             imageView.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 1),
             imageView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 1),
             imageView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -1),
@@ -52,13 +46,12 @@ final class StickerCell: UICollectionViewCell {
         imageTask?.cancel(); imageTask = nil
         playbackTask?.cancel(); playbackTask = nil
         imageToken = UUID()
-        setCopied(copied)
+        setCopied(copied, animated: false)
         // Preserve a running frame only for the exact same file references.
         // The controller resolves/revalidates playback off-main for this token.
         if configuredSticker != sticker { playbackURL = nil }
         configuredSticker = sticker
         imageView.configure(url: playbackURL, poster: image)
-        animationBadge.isHidden = !sticker.isAnimated
         accessibilityLabel = "\(sticker.detail), \(sticker.name)"
         accessibilityHint = !sticker.isAnimated ? "탭하면 PNG 이미지를 복사합니다." : "탭하면 GIF를 복사합니다. 길게 눌러 정적 PNG를 선택할 수 있습니다."
         accessibilityIdentifier = "keyboardSticker.\(sticker.id)"
@@ -77,9 +70,17 @@ final class StickerCell: UICollectionViewCell {
     }
     func resumePlayback() { imageView.configure(url: playbackURL, poster: imageView.image) }
 
-    func setCopied(_ copied: Bool) {
-        copiedBadge.isHidden = !copied
-        contentView.backgroundColor = copied ? .systemBlue.withAlphaComponent(0.08) : .clear
+    func setCopied(_ copied: Bool, animated: Bool = true) {
+        guard copied != isCopied else { return }
+        isCopied = copied
+        let scaled = CGAffineTransform(scaleX: 0.3, y: 0.3)
+        let show = {
+            self.copiedBadge.alpha = copied ? 1 : 0
+            self.copiedBadge.transform = copied || !KeyboardMotion.travels ? .identity : scaled
+            self.contentView.backgroundColor = copied ? .systemBlue.withAlphaComponent(0.08) : .clear
+        }
+        if animated { KeyboardMotion.spring(copied ? 0.4 : 0.25, bounce: copied ? 0.35 : 0, show) }
+        else { UIView.performWithoutAnimation(show) }
     }
 
     override func prepareForReuse() {
@@ -94,8 +95,12 @@ final class StickerCell: UICollectionViewCell {
 
     override var isHighlighted: Bool {
         didSet {
-            contentView.alpha = isHighlighted ? 0.6 : 1
-            contentView.transform = isHighlighted ? CGAffineTransform(scaleX: 0.94, y: 0.94) : .identity
+            guard isHighlighted != oldValue else { return }
+            let pressed = isHighlighted
+            KeyboardMotion.spring(pressed ? 0.2 : 0.4, bounce: pressed ? 0 : 0.3) {
+                self.contentView.alpha = pressed ? 0.6 : 1
+                self.contentView.transform = pressed && KeyboardMotion.travels ? CGAffineTransform(scaleX: 0.92, y: 0.92) : .identity
+            }
         }
     }
 }
