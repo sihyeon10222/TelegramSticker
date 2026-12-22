@@ -56,7 +56,7 @@ struct PackDetailView: View {
             ScrollView {
                 VStack(spacing: 12) {
                     notices
-                    grid(cellWidth: cellWidth(in: geometry.size.width))
+                    grid(cellWidth: cellWidth(in: geometry.size.width, columns: columns))
                 }
                 // A check that ends while the pack is open must not make the grid jump under the finger.
                 .appMotion([pack.missingCount > 0, update != nil])
@@ -65,6 +65,7 @@ struct PackDetailView: View {
             .scrollPosition($position)
             .coordinateSpace(name: "stickerViewport")
             .onGeometryChange(for: CGSize.self) { $0.size } action: { viewport.size = $0 }
+            .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y + $0.contentInsets.top } action: { viewport.offset = $1 }
             .onScrollPhaseChange { _, phase, context in
                 if phase == .interacting, !pinching { viewport.anchor = nil }
                 // SwiftUI keeps holding the sticker it scrolled to and pulls the grid back to it, so tapping
@@ -76,6 +77,8 @@ struct PackDetailView: View {
             .simultaneousGesture(pinch)
             .refreshable { await actions.refresh() }
             .onChange(of: geometry.size) { gestureGeneration += 1 }
+            .onChange(of: GridShape(width: geometry.size.width, columns: columns)) { old, new in keepPlace(from: old, width: new.width) }
+            .task(id: geometry.size.width) { await letGo() }
         }
         .navigationTitle(selection.map { $0.isEmpty ? "스티커 선택" : "\($0.count)개 선택됨" } ?? pack.title)
         .navigationSubtitle(subtitle)
@@ -143,7 +146,7 @@ struct PackDetailView: View {
 
     // MARK: Grid
 
-    private func cellWidth(in width: CGFloat) -> CGFloat {
+    private func cellWidth(in width: CGFloat, columns: Int) -> CGFloat {
         max(1, (width - 2 * Self.margin - CGFloat(columns - 1) * Self.spacing) / CGFloat(columns))
     }
 
@@ -219,13 +222,15 @@ struct PackDetailView: View {
     }
 
     /// Picks what stays in place while the columns change: the sticker under the fingers, or else in the middle.
-    private func chooseAnchor(at fingers: CGPoint? = nil) {
+    /// - Parameter shape: the grid as it was, when that has just changed.
+    private func chooseAnchor(at fingers: CGPoint? = nil, in shape: GridShape? = nil) {
         guard viewport.size.height > 0 else { return }
         // Until the last change has come to rest, the scroll offset does not belong to the new columns yet.
         if viewport.anchor != nil, Date() < viewport.zoomed.addingTimeInterval(0.5) { return }
-        let point = fingers ?? CGPoint(x: viewport.size.width / 2, y: viewport.size.height / 2)
+        let columns = shape?.columns ?? columns, width = shape?.width ?? viewport.size.width
+        let point = fingers ?? CGPoint(x: width / 2, y: viewport.size.height / 2)
         let spot = CGPoint(x: point.x - Self.margin, y: point.y - viewport.gridTop)
-        let metrics = StickerGridMetrics(columns: columns, cell: cellWidth(in: viewport.size.width), spacing: Self.spacing, count: stickers.count)
+        let metrics = StickerGridMetrics(columns: columns, cell: cellWidth(in: width, columns: columns), spacing: Self.spacing, count: stickers.count)
         // Many columns can fit on one screen, which loses the place. The last choice brings it back,
         // unless the fingers are on another sticker or it has been scrolled away since.
         if fingers == nil || spot.y > metrics.height, let id = viewport.anchor?.id,
@@ -238,6 +243,30 @@ struct PackDetailView: View {
         if fingers == nil, viewport.gridTop >= 0 { return }
         guard let index = metrics.index(nearest: spot) else { return }
         viewport.anchor = (stickers[index].id, min(1, max(0, point.y / viewport.size.height)))
+    }
+
+    private struct GridShape: Equatable {
+        let width: CGFloat
+        let columns: Int
+    }
+
+    /// Turning the screen, hiding the list, resizing the window and zooming in another window all change
+    /// the height of the rows. The same distance from the top would then show other stickers.
+    private func keepPlace(from old: GridShape, width: CGFloat) {
+        // Zooming in this window has already chosen its sticker.
+        guard Date() >= viewport.zoomed.addingTimeInterval(0.5) else { return }
+        chooseAnchor(in: old)
+        guard let anchor = viewport.anchor else { return }
+        // Rows change their size over time when the list slides away, but at once under a finger on the window's corner.
+        withAnimation(reduceMotion || abs(width - old.width) < 60 ? nil : .smooth(duration: 0.4)) {
+            position.scrollTo(id: anchor.id, anchor: UnitPoint(x: 0.5, y: anchor.y))
+        }
+    }
+
+    /// A new width comes without a scroll whose end would let go of the sticker.
+    private func letGo() async {
+        guard (try? await Task.sleep(for: .seconds(0.6))) != nil, viewport.anchor != nil else { return }
+        position.scrollTo(y: viewport.offset)
     }
 
     // MARK: Toolbar
@@ -384,7 +413,9 @@ private final class Viewport {
     var size = CGSize.zero
     /// The top of the grid as seen on screen, negative once it is scrolled away.
     var gridTop: CGFloat = 0
-    /// The sticker that zooming keeps in place, and how far down the screen. Scrolling lets go of it.
+    /// How far the pack is scrolled.
+    var offset: CGFloat = 0
+    /// The sticker that zooming or a new width keeps in place, and how far down the screen. Scrolling lets go of it.
     var anchor: (id: String, y: CGFloat)?
     var zoomed = Date.distantPast
 }
