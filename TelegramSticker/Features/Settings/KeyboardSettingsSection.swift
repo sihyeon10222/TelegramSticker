@@ -18,6 +18,7 @@ struct KeyboardSettingsSection: View {
                     Text(detail).font(.subheadline).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+                .contentTransition(.identity)
             }
             .padding(.vertical, 4)
             .accessibilityElement(children: .combine)

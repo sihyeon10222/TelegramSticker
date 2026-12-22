@@ -3,6 +3,8 @@ import Observation
 /// An import or an optimization that a screen can show while it runs.
 @MainActor protocol LibrarySession: AnyObject {
     var hasFailures: Bool { get }
+    /// Stopped by the user, but not at rest yet: a file that is being written is finished first.
+    var isStopping: Bool { get }
 }
 
 /// Work that changes the installed library runs one job at a time, app-wide.

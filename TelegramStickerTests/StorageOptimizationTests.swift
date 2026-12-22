@@ -57,6 +57,22 @@ struct StorageOptimizationTests {
         #expect(try reader.snapshot().packs[1].revision == secondRevision)
     }
 
+    @Test func stoppingShowsUntilTheRunHasEnded() async throws {
+        let session = OptimizationSession(request: OptimizationRequest(packIDs: []))
+        session.cancel()
+        #expect(!session.isStopping)
+        let deadline = ContinuousClock.now.advanced(by: .seconds(20))
+        // Another suite may hold the library for a moment.
+        while !session.isRunning, ContinuousClock.now < deadline {
+            session.start()
+            if !session.isRunning { try await Task.sleep(for: .milliseconds(20)) }
+        }
+        session.cancel()
+        #expect(session.isRunning && session.isStopping)
+        while session.isRunning, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(!session.isRunning && !session.isStopping)
+    }
+
     @Test func optimizationKeepsUnfinishedImports() async throws {
         let (reader, writer) = try await fixture()
         let root = reader.root.deletingLastPathComponent(), jobs = root.appendingPathComponent("jobs")

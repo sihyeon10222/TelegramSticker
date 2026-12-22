@@ -6,22 +6,23 @@ struct WorkAccessory: View {
     @Environment(AppRouter.self) private var router
 
     var body: some View {
-        if let work = BackgroundWork.shared.current { content(work) }
+        let background = BackgroundWork.shared
+        // The system animates the bar away after the work has ended. Without content it would be an empty capsule.
+        if let work = background.current ?? background.last { content(work).allowsHitTesting(background.current != nil) }
     }
 
     private func content(_ work: BackgroundWork.Summary) -> some View {
-        let failed = LibraryActivity.shared.session?.hasFailures == true
-        return HStack(spacing: 12) {
+        HStack(spacing: 12) {
             Button { if let running = work.work { router.show(running) } } label: {
                 HStack(spacing: 12) {
-                    ProgressRing(fraction: work.fraction, tint: failed ? .red : .accentColor)
+                    ProgressRing(fraction: work.fraction, tint: work.hasFailures ? .red : .accentColor)
                         .frame(width: 26, height: 26)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(work.title).font(.subheadline.weight(.semibold))
                         if placement != .inline {
                             Text(work.subtitle).font(.caption.monospacedDigit())
-                                .foregroundStyle(failed ? Color.red : Color.secondary)
-                                .contentTransition(.numericText())
+                                .foregroundStyle(work.hasFailures ? Color.red : Color.secondary)
+                                .contentTransition(work.isStopping ? .identity : .numericText())
                                 .appMotion(work.subtitle)
                         }
                     }
@@ -38,6 +39,7 @@ struct WorkAccessory: View {
                 .labelStyle(.iconOnly)
                 .buttonStyle(.plain)
                 .foregroundStyle(.secondary)
+                .disabled(work.isStopping)
                 .frame(minWidth: 44, minHeight: 44)
                 .contentShape(Rectangle())
         }

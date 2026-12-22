@@ -20,15 +20,24 @@ struct ContentView: View {
         .environment(\.horizontalSizeClass, .compact)
         .environment(router)
         .sheet(item: $router.sheet) { sheet in
-            switch sheet {
-            case .importing(let model): ImportView(model: model).environment(router)
-            case .updates(let request): PackUpdatesView(request: request).environment(router)
-            case .optimization(let session): OptimizationView(session: session).environment(router)
+            Group {
+                switch sheet {
+                case .importing(let model): ImportView(model: model)
+                case .updates(let request): PackUpdatesView(request: request)
+                case .optimization(let session): OptimizationView(session: session)
+                case .keyboardSetup:
+                    #if targetEnvironment(macCatalyst)
+                    EmptyView()
+                    #else
+                    KeyboardSetupSheet()
+                    #endif
+                }
             }
+            .environment(router)
+            .modifier(ProblemAlert(router: router, sheet: sheet))
         }
         .sheet(isPresented: $onboarding) { OnboardingView { hasCompletedOnboarding = true } }
-        .alert("문제가 생겼어요", isPresented: Binding(get: { router.problem != nil }, set: { if !$0 { router.problem = nil } }),
-               presenting: router.problem) { _ in Button("확인", role: .cancel) {} } message: { Text($0) }
+        .modifier(ProblemAlert(router: router, waits: onboarding))
         .fileImporter(isPresented: $router.choosesLinkFile, allowedContentTypes: [.stickerBridgeLinks, .plainText]) { result in
             if case .success(let url) = result { Task { await router.openLinkFile(url) } }
         }
@@ -78,6 +87,20 @@ struct ContentView: View {
 extension ContentView {
     private static var isPresenting: Bool {
         UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow?.rootViewController?.presentedViewController }.isEmpty == false
+    }
+}
+
+/// A screen that already shows a sheet cannot show an alert as well, so the sheet in front does it.
+private struct ProblemAlert: ViewModifier {
+    let router: AppRouter
+    /// The sheet this is attached to. Nil for the window itself.
+    var sheet: AppSheet?
+    var waits = false
+
+    func body(content: Content) -> some View {
+        let shows = router.problem != nil && router.sheet?.id == sheet?.id && !waits
+        content.alert("문제가 생겼어요", isPresented: Binding(get: { shows }, set: { if !$0 { router.problem = nil } }),
+                      presenting: router.problem) { _ in Button("확인", role: .cancel) {} } message: { Text($0) }
     }
 }
 

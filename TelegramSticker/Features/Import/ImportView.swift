@@ -24,6 +24,8 @@ private struct ImportActionBar: View {
     let model: ImportModel
     let close: () -> Void
     @Environment(AppRouter.self) private var router
+    /// Keeps the button in place after the tap, while this sheet makes way for the next one.
+    @State private var optimizing: OptimizationRequest?
     private var activity: LibraryActivity { .shared }
 
     var body: some View {
@@ -32,12 +34,14 @@ private struct ImportActionBar: View {
                 Text(notice.text).font(.subheadline).multilineTextAlignment(.center)
                     .foregroundStyle(notice.isError ? Color.red : Color.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+                    .contentTransition(.identity)
                     .accessibilityIdentifier("importMessage")
+                    .transition(.replacing)
             }
             switch model.stage {
-            case .running: progress
-            case .finished: finished
-            case .editing: start(title: startTitle)
+            case .running: progress.transition(.replacing)
+            case .finished: VStack(spacing: 10) { finished }.transition(.replacing)
+            case .editing: start(title: startTitle).transition(.replacing)
             }
         }
         .padding(.horizontal, 20).padding(.vertical, 12)
@@ -50,19 +54,30 @@ private struct ImportActionBar: View {
         HStack(spacing: 16) {
             VStack(alignment: .leading, spacing: 6) {
                 ProgressView(value: model.fraction).appMotion(model.fraction)
-                Text(model.summary).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
-                    .contentTransition(.numericText()).appMotion(model.summary)
+                // Said here, not in the button: a longer title there would push the bar aside.
+                Text(status).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+                    .contentTransition(model.isStopping ? .identity : .numericText()).appMotion(status)
                 Text(BackgroundWork.shared.notice ?? "화면을 닫거나 앱을 나가도 계속 받아요.")
                     .font(.footnote).foregroundStyle(.secondary)
+                    .opacity(model.isStopping ? 0 : 1)
             }
-            Button("중단") { model.cancel() }.appButton().fixedSize().accessibilityIdentifier("cancelImport")
+            Button("중단") { model.cancel() }.appButton().fixedSize().disabled(model.isStopping).accessibilityIdentifier("cancelImport")
         }
     }
 
+    private var status: String { model.isStopping ? "중단하는 중" : model.summary }
+
     @ViewBuilder private var finished: some View {
         if model.pending.isEmpty {
-            if model.mode != .restore, let suggestion = activity.optimizationSuggestion, !activity.isBusy {
-                Button { activity.optimizationSuggestion = nil; router.optimize(suggestion) } label: {
+            // Also while the library is busy: hiding it for every short change would make it flicker,
+            // and the next sheet says when something else has to finish first.
+            if model.mode != .restore, let suggestion = optimizing ?? activity.optimizationSuggestion {
+                Button {
+                    // A second tap could find the first run finished already and start another one.
+                    guard optimizing == nil else { return }
+                    optimizing = suggestion
+                    router.optimize(suggestion)
+                } label: {
                     Text("받은 스티커 용량 줄이기").frame(maxWidth: .infinity)
                 }
                 .appButton().controlSize(.large)
@@ -70,7 +85,7 @@ private struct ImportActionBar: View {
             Button(action: close) { Text("완료").frame(maxWidth: .infinity) }
                 .appButton(.primary).controlSize(.large)
                 .accessibilityIdentifier("finishImport")
-        } else { start(title: hasPartialPack ? "남은 스티커 다시 받기" : "다시 시도") }
+        } else { start(title: hasPartialPack ? "남은 스티커 다시 받기" : model.pending.contains(where: \.phase.isFailure) ? "다시 시도" : startTitle) }
     }
 
     private func start(title: String) -> some View {
@@ -81,6 +96,9 @@ private struct ImportActionBar: View {
             .appButton(.primary).controlSize(.large)
             .disabled(!canStart)
             .accessibilityIdentifier("installPacks")
+            // Another title often comes with another colour. A new button shows both at once;
+            // the old one would fade its colour with both titles drawn over each other.
+            .transition(.identity).id(title)
     }
 
     private var hasPartialPack: Bool { model.pending.contains { if case .partial = $0.phase { true } else { $0.phase == .stopped } } }

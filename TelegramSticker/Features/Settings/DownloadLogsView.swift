@@ -3,6 +3,7 @@ import SwiftUI
 struct DownloadLogsView: View {
     @State private var selection = Set<UUID>()
     @State private var selecting = false
+    @State private var opened: UUID?
     private var store: DownloadDiagnostics { .shared }
     private var operations: [DownloadLogOperation] { Array(store.operations.reversed()) }
     /// One pass per update. Counting inside each row scanned the whole log once per operation.
@@ -19,25 +20,35 @@ struct DownloadLogsView: View {
             Section {
                 if operations.isEmpty { Text("아직 기록된 작업이 없어요.").foregroundStyle(.secondary) }
                 ForEach(operations) { operation in
-                    if selecting {
-                        Button {
-                            if !selection.insert(operation.id).inserted { selection.remove(operation.id) }
-                        } label: {
-                            HStack {
+                    // The same button in both modes. As two kinds of row, the old text and the shifted
+                    // new text would be drawn over each other while the mode changes.
+                    Button {
+                        if !selecting { opened = operation.id }
+                        else if !selection.insert(operation.id).inserted { selection.remove(operation.id) }
+                    } label: {
+                        HStack {
+                            if selecting {
                                 Image(systemName: selection.contains(operation.id) ? "checkmark.circle.fill" : "circle")
                                     .contentTransition(.symbolEffect(.replace))
                                     .appMotion(selection.contains(operation.id))
-                                row(operation, counts[operation.id] ?? (0, 0))
+                                    // Moves in step with the text it pushes aside.
+                                    .transition(.move(edge: .leading).combined(with: .opacity))
                             }
-                        }.buttonStyle(.plain)
-                    } else {
-                        NavigationLink { DownloadOperationLogsView(id: operation.id) } label: { row(operation, counts[operation.id] ?? (0, 0)) }
+                            row(operation, counts[operation.id] ?? (0, 0))
+                            // Keeps its space, or the dates would slide over it.
+                            Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+                                .opacity(selecting ? 0 : 1).accessibilityHidden(true)
+                        }
+                        .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
                 }
             } footer: {
                 Text("최근 작업 40개를 보관해요. 작업을 열면 팩별 기록과 오류를 확인할 수 있어요. 각 작업의 상세 기록은 최근 3,000줄까지 유지해요.")
             }
         }
+        .appMotion(operations.map(\.id))
+        .navigationDestination(item: $opened) { DownloadOperationLogsView(id: $0) }
         .navigationTitle("다운로드 기록")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -66,14 +77,14 @@ struct DownloadLogsView: View {
     }
     private func row(_ operation: DownloadLogOperation, _ count: (lines: Int, issues: Int)) -> some View {
         VStack(alignment: .leading, spacing: 5) {
-            Text(operation.title).font(.headline).lineLimit(2)
+            Text(operation.title).font(.headline).lineLimit(2).movesAsOne()
             HStack {
                 Text(operation.outcome).foregroundStyle(count.issues > 0 ? Color.orange : Color.secondary)
                 Spacer()
                 Text(operation.started.formatted(date: .abbreviated, time: .shortened)).foregroundStyle(.secondary)
             }.font(.caption)
             Text("상세 \(count.lines)줄 · 오류·재시도 \(count.issues)건").font(.caption).foregroundStyle(.secondary)
-            if let summary = operation.summary { Text(summary).font(.subheadline).foregroundStyle(.secondary).lineLimit(2) }
+            if let summary = operation.summary { Text(summary).font(.subheadline).foregroundStyle(.secondary).lineLimit(2).movesAsOne() }
         }
     }
 }

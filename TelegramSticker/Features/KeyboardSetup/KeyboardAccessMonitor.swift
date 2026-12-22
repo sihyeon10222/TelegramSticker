@@ -7,9 +7,8 @@ import UniformTypeIdentifiers
 final class KeyboardAccessMonitor {
     static let shared = KeyboardAccessMonitor()
     enum Status { case unknown, allowed, denied }
-    var status: Status = .unknown
+    private(set) var status = reported
     private init() {
-        refresh()
         let callback: CFNotificationCallback = { _, _, name, _, _ in
             guard let name else { return }
             let denied = name.rawValue as String == KeyboardAccessReceipt.deniedNotification
@@ -25,8 +24,11 @@ final class KeyboardAccessMonitor {
         }
     }
     func refresh() {
-        if KeyboardAccessReceipt.lastAllowed != nil { status = .allowed }
-        else if KeyboardAccessReceipt.lastDenied != nil { status = .denied }
-        else { status = .unknown }
+        let current = Self.reported
+        // The tip above the packs comes and goes with it.
+        if status != current { AppMotion.perform { status = current } }
+    }
+    private static var reported: Status {
+        KeyboardAccessReceipt.lastAllowed != nil ? .allowed : KeyboardAccessReceipt.lastDenied != nil ? .denied : .unknown
     }
 }

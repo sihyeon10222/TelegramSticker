@@ -40,32 +40,66 @@ final class BackgroundWork {
         /// Set while leaving the app would pause this job.
         var notice: String?
         var endedBySystem = false
+        var isStopping = false
     }
     private var jobs: [String: Job] = [:] {
-        // Separate from the jobs, so the tab bar is not rebuilt for every progress report.
-        didSet { if hasWork == jobs.isEmpty { hasWork = !jobs.isEmpty } }
+        didSet { if oldValue.isEmpty != jobs.isEmpty { scheduleBar() } }
     }
+    /// Whether the tab bar shows the work. Separate from the jobs, so the tab bar is not rebuilt for every progress report.
     private(set) var hasWork = false
+    /// Work this short is over before the bar has settled, which looks like a flash.
+    private static let barDelay = Duration.milliseconds(500)
+    private static let shortestBar = Duration.seconds(1)
+    @ObservationIgnored private var barChange: Task<Void, Never>?
+    @ObservationIgnored private var barShown = ContinuousClock.now
     private static let foregroundOnly = "지금은 백그라운드에서 계속할 수 없어요. 앱을 열어 두면 계속 진행해요."
     /// What the tab bar shows. Title, progress and the stop button always describe the same job.
     struct Summary {
         let title: String
         let subtitle: String
         let fraction: Double
+        let hasFailures: Bool
+        let isStopping: Bool
         /// Nil for checks that have no screen of their own.
-        let work: LibraryActivity.Work?
-        let cancel: @MainActor () -> Void
+        var work: LibraryActivity.Work?
+        var cancel: @MainActor () -> Void
     }
     /// Work that changes the library comes first, then the oldest job.
-    private var currentJob: Job? {
-        jobs.values.min { ($0.work == nil ? 1 : 0, $0.started) < ($1.work == nil ? 1 : 0, $1.started) }
+    private var currentJob: (id: String, job: Job)? {
+        jobs.min { ($0.value.work == nil ? 1 : 0, $0.value.started) < ($1.value.work == nil ? 1 : 0, $1.value.started) }
+            .map { ($0.key, $0.value) }
     }
-    var notice: String? { currentJob?.notice }
+    var notice: String? { currentJob?.job.notice }
     var current: Summary? {
-        currentJob.map { job in
+        currentJob.map { id, job in
             let fraction = Double(job.completed) / Double(max(1, job.total))
-            return Summary(title: job.title, subtitle: job.subtitle, fraction: job.finalized ? fraction : min(0.99, fraction),
-                           work: job.work, cancel: job.cancel)
+            let session: (any LibrarySession)? = if case .session(let session)? = job.work { session } else { nil }
+            let isStopping = job.isStopping || session?.isStopping == true
+            return Summary(title: job.title, subtitle: isStopping ? "중단하는 중" : job.subtitle,
+                           fraction: job.finalized ? fraction : min(0.99, fraction),
+                           hasFailures: session?.hasFailures == true, isStopping: isStopping,
+                           work: job.work, cancel: { [weak self] in self?.stop(id) })
+        }
+    }
+    /// What the bar still shows while it goes away. It holds no work, so a finished import can be freed.
+    private(set) var last: Summary?
+
+    private func stop(_ id: String) {
+        jobs[id]?.isStopping = true
+        jobs[id]?.cancel()
+    }
+
+    private func scheduleBar() {
+        barChange?.cancel()
+        let shows = !jobs.isEmpty
+        guard hasWork != shows else { return }
+        let wait = shows ? Self.barDelay : Self.shortestBar - barShown.duration(to: .now)
+        guard wait > .zero else { hasWork = shows; return }
+        barChange = Task {
+            try? await Task.sleep(for: wait)
+            guard !Task.isCancelled else { return }
+            hasWork = shows
+            barShown = .now
         }
     }
 
@@ -118,7 +152,7 @@ final class BackgroundWork {
         task.expirationHandler = {
             Task { @MainActor in
                 BackgroundWork.shared.jobs[id]?.endedBySystem = true
-                BackgroundWork.shared.jobs[id]?.cancel()
+                BackgroundWork.shared.stop(id)
             }
         }
         logger.info("Continued processing execution granted")
@@ -167,7 +201,9 @@ final class BackgroundWork {
     }
     func end(id: String?, success: Bool, detail: String? = nil, cancelled: Bool = false, notificationInfo: [String: String] = [:]) {
         DownloadDiagnostics.shared.finish(success: success, summary: detail, cancelled: cancelled)
-        guard let id, let job = jobs.removeValue(forKey: id) else { return }
+        guard let id else { return }
+        if var summary = current { summary.work = nil; summary.cancel = {}; last = summary }
+        guard let job = jobs.removeValue(forKey: id) else { return }
         #if targetEnvironment(macCatalyst)
         if let activity = job.activity { ProcessInfo.processInfo.endActivity(activity) }
         #else

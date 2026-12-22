@@ -10,7 +10,7 @@ struct ImportPackView: View {
         ScrollView {
             VStack(spacing: 20) {
                 header
-                if !item.failures.isEmpty { failures }
+                if !item.failures.isEmpty { failures.contentTransition(.identity).appMotion(item.phase).transition(.replacing) }
                 if let pack = item.pack {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 76, maximum: 120), spacing: 10)], spacing: 10) {
                         ForEach(Array(pack.stickers.enumerated()), id: \.element.id) { index, sticker in
@@ -21,6 +21,8 @@ struct ImportPackView: View {
                     ProgressView().padding(.top, 60)
                 }
             }
+            // The stickers move when a run ends with other failures than before.
+            .appMotion(item.failures.map(\.id))
             .padding(20)
             .frame(maxWidth: 720).frame(maxWidth: .infinity)
         }
@@ -35,6 +37,7 @@ struct ImportPackView: View {
             Text(detail).font(.subheadline).foregroundStyle(item.phase.isFailure ? Color.red : Color.secondary)
                 .multilineTextAlignment(.center)
         }
+        .contentTransition(.identity)
         .appMotion(item.phase)
     }
 
@@ -59,8 +62,10 @@ struct ImportPackView: View {
                         if failure.retryable, case .partial = item.phase {
                             Button("다시 받기") { model.start(stickerIDs: [failure.id]) }
                                 .appButton().controlSize(.small).disabled(LibraryActivity.shared.isBusy)
+                                .transition(.replacing)
                         }
                     }
+                    .transition(.replacing)
                 }
             }
             .padding(.top, 12)

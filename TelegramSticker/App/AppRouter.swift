@@ -7,11 +7,14 @@ enum AppSheet: Identifiable {
     case importing(ImportModel)
     case updates(PackUpdatesRequest)
     case optimization(OptimizationSession)
+    case keyboardSetup
+    private static let keyboardSetupID = UUID()
     var id: UUID {
         switch self {
         case .importing(let model): model.id
         case .updates(let request): request.id
         case .optimization(let session): session.id
+        case .keyboardSetup: Self.keyboardSetupID
         }
     }
 }
@@ -46,6 +49,8 @@ final class AppRouter {
 
     /// The link screen, filled with `names` or with links that did not finish last time.
     func addPacks(_ names: [String] = []) {
+        // Its links are stored nowhere until they are downloaded, so a new form would lose them.
+        if let form = openForm { form.add(names: names); return }
         // The screen that shows running work is more useful than a second, blocked form.
         if names.isEmpty, let work = LibraryActivity.shared.work, show(work) { return }
         let model = ImportModel()
@@ -54,6 +59,12 @@ final class AppRouter {
             await model.prepare(restoringDraft: names.isEmpty)
             if !names.isEmpty { model.add(names: names) }
         }
+    }
+
+    /// The link screen, if it is open and can take more links.
+    private var openForm: ImportModel? {
+        guard case .importing(let model)? = sheet, model.mode == .install, !model.isSinglePack, !model.busy else { return nil }
+        return model
     }
 
     /// One pack with its stickers, before or instead of installing it.

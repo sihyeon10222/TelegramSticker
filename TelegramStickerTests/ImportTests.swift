@@ -453,4 +453,88 @@ struct ImportTests {
         for sticker in snapshot.packs.flatMap(\.stickers) { #expect(PNGValidation.isValid(try Data(contentsOf: reader.file(sticker.pngPath)))) }
     }
 
+    // MARK: Runs whose answers arrive in an order the test chooses
+
+    /// Without an access key the client asks the server for a session first.
+    private func heldClient(_ host: String, accessKey: String = "private-test-key-long-enough") throws -> WorkerClient {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [HeldURLProtocol.self]
+        return WorkerClient(configuration: try WorkerConfiguration(address: "https://" + host, accessKey: accessKey), session: URLSession(configuration: config))
+    }
+    private func wait(_ seconds: Double = 20, until condition: () -> Bool) async throws {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(seconds))
+        while ContinuousClock.now < deadline {
+            if condition() { return }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        Issue.record("Timed out")
+    }
+
+    /// Dropped, the result left the other pack "looking up" for good and nothing in the list could be started.
+    @Test(arguments: [200, 404]) func aPackLookedUpDuringTheRetryOfAnotherStillGetsItsResult(status: Int) async throws {
+        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let writer = LibraryWriter(reader: LibraryReader(root: root.appendingPathComponent("library"))), jobs = root.appendingPathComponent("jobs")
+        let webp = try fixture("alpha-lossless"), host = "retry-\(status).example"
+        let partial = RemotePack(name: "retried_pack", title: "일부", stickerType: "regular", stickers: pack().stickers)
+        let other = RemotePack(name: "other_pack", title: "다른 팩", stickerType: "regular", stickers: pack().stickers)
+        let missing = partial.stickers[1].id
+        FixtureURLProtocol.respond = { (200, $0.url!.lastPathComponent == missing ? Data("bad".utf8) : webp, [:]) }
+        let first = try await ImportCoordinator(writer: writer, root: jobs).install(partial, client: client()) { _ in }
+        #expect(first.failed == 1)
+
+        let model = ImportModel(writer: writer, root: jobs)
+        model.client = try heldClient(host)
+        model.add(names: [partial.name, other.name])
+        try await HeldURLProtocol.answer(host + "/v1/packs/retried_pack", JSONEncoder().encode(partial))
+        try await wait { model.items[0].phase == .partial(missing: 1) && model.items[1].phase == .lookingUp }
+        // Another suite may hold the library for a moment.
+        try await wait { model.start(stickerIDs: [missing]) }
+        try await HeldURLProtocol.wait(for: host + "/v1/packs/retried_pack/assets/" + missing)
+        try await HeldURLProtocol.answer(host + "/v1/packs/other_pack", status: status, status == 200 ? JSONEncoder().encode(other)
+            : Data(#"{"error":{"code":"pack_unavailable","retryable":false}}"#.utf8))
+        try await wait { model.items[1].phase != .lookingUp }
+        #expect(model.busy)
+        try await HeldURLProtocol.answer(host + "/v1/packs/retried_pack/assets/" + missing, webp)
+        try await wait { !model.busy }
+        #expect(model.items[0].phase == .installed)
+        #expect(status == 200 ? model.items[1].phase == .ready : model.items[1].phase.isUnavailable)
+        // Only packs of the run that did not finish are offered again on the next launch.
+        #expect(try await ImportDraftStore(root: jobs).load(for: #require(model.client).configuration.origin) == nil)
+        await ImportFailureStore.shared.remove(name: partial.name)
+    }
+
+    @Test func stoppingDoesNotWaitForAServerThatNeverAnswers() async throws {
+        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = ImportModel(writer: LibraryWriter(reader: LibraryReader(root: root.appendingPathComponent("library"))), root: root.appendingPathComponent("jobs"))
+        model.client = try heldClient("silent.example", accessKey: "")
+        model.add(names: ["silent_pack"], lookingUp: false)
+        model.cancel()
+        #expect(!model.isStopping)
+        try await wait { model.start() }
+        try await HeldURLProtocol.wait(for: "silent.example/v1/session")
+        model.cancel()
+        #expect(model.busy && model.isStopping)
+        // The request itself would only give up after a minute.
+        try await wait(10) { !model.busy }
+        #expect(!model.isStopping && model.items[0].phase == .stopped)
+    }
+
+    @Test func aCancelledCallerLeavesTheSharedSessionRequestToTheOthers() async throws {
+        let host = "shared.example", client = try heldClient(host, accessKey: "")
+        let remote = RemotePack(name: "kept_pack", title: "팩", stickerType: "regular", stickers: pack().stickers)
+        let kept = Task { try await client.pack(name: "kept_pack") }
+        try await HeldURLProtocol.wait(for: host + "/v1/session")
+        let cancelled = Task { try await client.pack(name: "cancelled_pack") }
+        // Long enough to join the request that is already under way.
+        try await Task.sleep(for: .milliseconds(500))
+        cancelled.cancel()
+        await #expect(throws: CancellationError.self) { try await cancelled.value }
+        let expiry = Date().timeIntervalSince1970 + 3_000
+        try await HeldURLProtocol.answer(host + "/v1/session", Data(#"{"token":"sb1.test","expiresAt":\#(expiry)}"#.utf8))
+        try await HeldURLProtocol.answer(host + "/v1/packs/kept_pack", JSONEncoder().encode(remote))
+        #expect(try await kept.value.name == "kept_pack")
+        #expect(HeldURLProtocol.requests(to: host + "/v1/session") == 1)
+    }
 }

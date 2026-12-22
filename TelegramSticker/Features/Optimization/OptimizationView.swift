@@ -40,7 +40,7 @@ struct OptimizationView: View {
                     }
                 VStack(spacing: 4) {
                     Text("스티커를 줄이는 중").font(.title3.bold())
-                    Text(session.total > 0 ? session.summary : "준비하는 중").font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+                    Text(session.isStopping ? "중단하는 중" : session.total > 0 ? session.summary : "준비하는 중").font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
                 }
             }
         case .finished(let result):
@@ -62,7 +62,8 @@ struct OptimizationView: View {
     @ViewBuilder private var actions: some View {
         switch session.state {
         case .running:
-            Button { session.cancel() } label: { Text("중단").frame(maxWidth: .infinity) }.appButton().controlSize(.large)
+            Button { session.cancel() } label: { Text("중단").frame(maxWidth: .infinity) }
+                .appButton().controlSize(.large).disabled(session.isStopping)
         case .finished:
             VStack(spacing: 10) {
                 restoreButton

@@ -14,6 +14,7 @@ final class OptimizationSession: Identifiable, LibrarySession {
     private(set) var state = State.failed("")
     private(set) var completed = 0
     private(set) var total = 0
+    private(set) var isStopping = false
     /// Telegram packs in this session, for going back to the originals.
     private(set) var packs: [PackManifestV1] = []
     @ObservationIgnored private var operation: Task<Void, Never>?
@@ -37,12 +38,19 @@ final class OptimizationSession: Identifiable, LibrarySession {
         }
     }
 
-    func cancel() { operation?.cancel() }
+    func cancel() {
+        guard isRunning else { return }
+        isStopping = true
+        operation?.cancel()
+    }
 
     private func run() async {
         await GalleryPreviewStore.shared.cancelForForegroundWork()
-        let background = await BackgroundWork.shared.begin(kind: .optimizationApply, title: "용량 최적화", work: .session(self)) { [weak self] in self?.cancel() }
+        // Stopped before it began: the system need not grant time for work that will not happen.
+        let background = Task.isCancelled ? nil
+            : await BackgroundWork.shared.begin(kind: .optimizationApply, title: "용량 최적화", work: .session(self)) { [weak self] in self?.cancel() }
         do {
+            try Task.checkCancellation()
             guard let writer = LibraryWriter.shared else { throw LibraryError.unavailable }
             packs = await telegramPacks()
             let (updates, progress) = AsyncStream.makeStream(of: (Int, Int).self, bufferingPolicy: .bufferingNewest(1))
@@ -62,6 +70,7 @@ final class OptimizationSession: Identifiable, LibrarySession {
         let success = if case .finished(let result) = state { result.failures.isEmpty } else { false }
         BackgroundWork.shared.end(id: background, success: success, detail: summary, cancelled: Task.isCancelled,
             notificationInfo: ["optimizationSession": id.uuidString])
+        isStopping = false
     }
 
     var summary: String {

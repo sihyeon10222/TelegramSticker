@@ -14,52 +14,76 @@ private actor ImportServiceSession {
     private struct Token: Sendable { let value: String; let validUntil: ContinuousClock.Instant }
     /// A caller that must fail at once cannot share a handshake that waits for the network.
     private struct Handshake: Hashable { let origin: URL; let waits: Bool }
+    /// One request to the server and everyone who waits for its answer.
+    private struct Exchange {
+        let id: UUID
+        let task: Task<Void, Never>
+        var waiting: [UUID: CheckedContinuation<String, Error>] = [:]
+    }
     private var credentials: [URL: Token] = [:]
-    private var pending: [Handshake: Task<Token, Error>] = [:]
+    private var pending: [Handshake: Exchange] = [:]
 
+    /// A cancelled caller leaves at once. The request goes on as long as someone else still waits for it.
     func token(origin: URL, session: URLSession) async throws -> String {
         if let credential = credentials[origin], credential.validUntil > .now.advanced(by: .seconds(60)) {
             return credential.value
         }
         let handshake = Handshake(origin: origin, waits: session.configuration.waitsForConnectivity)
-        let task: Task<Token, Error>
-        if let existing = pending[handshake] { task = existing }
-        else {
-            task = Task {
-                var request = URLRequest(url: origin.appendingPathComponent("v1/session"))
-                request.httpMethod = "POST"
-                let (file, response) = try await session.download(for: request)
-                defer { try? FileManager.default.removeItem(at: file) }
-                guard let response = response as? HTTPURLResponse else { throw StickerImportError.invalidResponse }
-                guard response.statusCode == 200 else {
-                    throw StickerImportError.server(code: "http_\(response.statusCode)",
-                        retryable: response.statusCode == 429 || response.statusCode >= 500,
-                        retryAfter: Int(response.value(forHTTPHeaderField: "Retry-After") ?? "") ?? 2)
-                }
-                guard (try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? Int.max) <= 4096 else {
-                    throw StickerImportError.invalidResponse
-                }
-                let credential = try JSONDecoder().decode(Credential.self, from: Data(contentsOf: file))
-                // Measure the lifetime against the server's own clock. A device whose
-                // time is a few minutes off must still be able to import.
-                let serverNow = response.value(forHTTPHeaderField: "Date").flatMap(Self.httpDate) ?? Date()
-                let remaining = credential.expiresAt - serverNow.timeIntervalSince1970
-                guard credential.token.hasPrefix("sb1."), credential.token.utf8.count < 256,
-                      credential.token.utf8.allSatisfy({ $0 >= 33 && $0 <= 126 }),
-                      remaining > 0, remaining <= 3700 else { throw StickerImportError.invalidResponse }
-                return Token(value: credential.token, validUntil: .now.advanced(by: .seconds(remaining)))
+        let caller = UUID()
+        return try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            return try await withCheckedThrowingContinuation { continuation in
+                if pending[handshake] == nil { pending[handshake] = exchange(handshake, session: session) }
+                pending[handshake]?.waiting[caller] = continuation
             }
-            pending[handshake] = task
+        } onCancel: { Task { await self.leave(handshake, caller: caller) } }
+    }
+
+    private func exchange(_ handshake: Handshake, session: URLSession) -> Exchange {
+        let id = UUID()
+        return Exchange(id: id, task: Task {
+            do { finish(handshake, id: id, .success(try await Self.requestToken(origin: handshake.origin, session: session))) }
+            catch { finish(handshake, id: id, .failure(error)) }
+        })
+    }
+
+    private func finish(_ handshake: Handshake, id: UUID, _ result: Result<Token, Error>) {
+        // After a reset, or once everyone has left, a newer request may have taken this place.
+        guard let exchange = pending[handshake], exchange.id == id else { return }
+        pending[handshake] = nil
+        if case .success(let token) = result { credentials[handshake.origin] = token }
+        for continuation in exchange.waiting.values { continuation.resume(with: result.map(\.value)) }
+    }
+
+    private func leave(_ handshake: Handshake, caller: UUID) {
+        guard let continuation = pending[handshake]?.waiting.removeValue(forKey: caller) else { return }
+        continuation.resume(throwing: CancellationError())
+        if pending[handshake]?.waiting.isEmpty == true { pending.removeValue(forKey: handshake)?.task.cancel() }
+    }
+
+    private static func requestToken(origin: URL, session: URLSession) async throws -> Token {
+        var request = URLRequest(url: origin.appendingPathComponent("v1/session"))
+        request.httpMethod = "POST"
+        let (file, response) = try await session.download(for: request)
+        defer { try? FileManager.default.removeItem(at: file) }
+        guard let response = response as? HTTPURLResponse else { throw StickerImportError.invalidResponse }
+        guard response.statusCode == 200 else {
+            throw StickerImportError.server(code: "http_\(response.statusCode)",
+                retryable: response.statusCode == 429 || response.statusCode >= 500,
+                retryAfter: Int(response.value(forHTTPHeaderField: "Retry-After") ?? "") ?? 2)
         }
-        do {
-            // Waiting for a connection can take minutes, and a shared task does not notice that its caller was cancelled.
-            let credential = try await withTaskCancellationHandler { try await task.value } onCancel: {
-                if handshake.waits { task.cancel() }
-            }
-            credentials[origin] = credential
-            pending[handshake] = nil
-            return credential.value
-        } catch { pending[handshake] = nil; throw error }
+        guard (try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? Int.max) <= 4096 else {
+            throw StickerImportError.invalidResponse
+        }
+        let credential = try JSONDecoder().decode(Credential.self, from: Data(contentsOf: file))
+        // Measure the lifetime against the server's own clock. A device whose
+        // time is a few minutes off must still be able to import.
+        let serverNow = response.value(forHTTPHeaderField: "Date").flatMap(httpDate) ?? Date()
+        let remaining = credential.expiresAt - serverNow.timeIntervalSince1970
+        guard credential.token.hasPrefix("sb1."), credential.token.utf8.count < 256,
+              credential.token.utf8.allSatisfy({ $0 >= 33 && $0 <= 126 }),
+              remaining > 0, remaining <= 3700 else { throw StickerImportError.invalidResponse }
+        return Token(value: credential.token, validUntil: .now.advanced(by: .seconds(remaining)))
     }
     private static func httpDate(_ value: String) -> Date? {
         let formatter = DateFormatter()
@@ -69,7 +93,10 @@ private actor ImportServiceSession {
         return formatter.date(from: value)
     }
     func reset() {
-        for task in pending.values { task.cancel() }
+        for exchange in pending.values {
+            exchange.task.cancel()
+            for continuation in exchange.waiting.values { continuation.resume(throwing: CancellationError()) }
+        }
         pending.removeAll(); credentials.removeAll()
     }
     func invalidate(origin: URL, token: String) {

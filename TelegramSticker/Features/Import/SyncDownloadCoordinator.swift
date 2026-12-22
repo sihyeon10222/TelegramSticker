@@ -85,7 +85,11 @@ final class SyncDownloadCoordinator {
     private func install(_ pack: SyncedPack, writer: LibraryWriter, isRetry: Bool) async {
         await GalleryPreviewStore.shared.cancelForForegroundWork()
         let title = "\(pack.title) 설치"
-        let background = await BackgroundWork.shared.begin(kind: isRetry ? .automaticRetry : .download, title: title) { self.download?.task.cancel() }
+        var stopped = false
+        let background = await BackgroundWork.shared.begin(kind: isRetry ? .automaticRetry : .download, title: title) {
+            stopped = true
+            self.download?.task.cancel()
+        }
         let root = downloadRoot(pack.id)
         let task = Task {
             let client = WorkerClient(configuration: .production)
@@ -95,6 +99,8 @@ final class SyncDownloadCoordinator {
             }
         }
         download = (pack.id, task)
+        // The stop button works only once, and it is there while the system still decides about background time.
+        if stopped { task.cancel() }
         var success = false
         do {
             let result = try await task.value

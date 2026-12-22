@@ -12,6 +12,7 @@ final class ImportModel: Identifiable, LibrarySession {
     private(set) var items: [ImportItem] = []
     private(set) var stage = Stage.editing
     private(set) var notice: ImportNotice?
+    private(set) var isStopping = false
     var client: WorkerClient?
 
     @ObservationIgnored private let writer: LibraryWriter?
@@ -19,6 +20,8 @@ final class ImportModel: Identifiable, LibrarySession {
     @ObservationIgnored private let drafts: ImportDraftStore
     @ObservationIgnored private var operation: Task<Void, Never>?
     @ObservationIgnored private var backgroundID: String?
+    /// The packs of the current run. A retry leaves out the others in the list, which may still be looked up meanwhile.
+    @ObservationIgnored private var running: Set<String> = []
     /// Versions the user reviewed before pressing update; the run installs exactly these.
     @ObservationIgnored private var approved: [String: RemotePack] = [:]
     private var activity: LibraryActivity { .shared }
@@ -69,13 +72,15 @@ final class ImportModel: Identifiable, LibrarySession {
             notice = ImportNotice(text: "텔레그램 스티커 팩 링크가 아니에요. t.me/addstickers/ 로 시작하는 링크를 붙여넣으세요.", isError: true)
             return false
         }
-        let unusable = words.filter { $0.contains("://t.me/") || $0.contains("://telegram.me/") }.count - names.count
-        notice = unusable > 0 ? ImportNotice(text: "스티커 팩이 아닌 링크 \(unusable)개는 뺐어요.") : nil
         add(names: names)
+        let unusable = words.filter { $0.contains("://t.me/") || $0.contains("://telegram.me/") }.count - names.count
+        if unusable > 0 { notice = ImportNotice(text: "스티커 팩이 아닌 링크 \(unusable)개는 뺐어요.") }
         return true
     }
 
     func add(names: [String], lookingUp: Bool = true) {
+        guard !busy else { return }
+        notice = nil
         add(names.map { $0.lowercased() }.filter(StickerLink.validName).map { ImportItem(name: $0) }, lookingUp: lookingUp)
     }
 
@@ -113,7 +118,7 @@ final class ImportModel: Identifiable, LibrarySession {
             let installed = mode == .install ? try? await writer?.pack(id: StickerLink.libraryID(name)) : nil
             // Failures of a pack that is complete belong to an update or restore that kept the old files.
             let failures = (installed?.missingCount ?? 0) > 0 ? await ImportFailureStore.shared.load(name: name) : []
-            guard !busy else { return }
+            guard !running.contains(name) else { return }
             update(name) {
                 $0.pack = remote; $0.title = remote.title
                 $0.failures = failures
@@ -122,7 +127,7 @@ final class ImportModel: Identifiable, LibrarySession {
                 else { $0.phase = .ready }
             }
         } catch {
-            guard !busy else { return }
+            guard !running.contains(name) else { return }
             update(name) { $0.phase = error is CancellationError ? .idle : ImportPhase(failure: error) }
         }
     }
@@ -149,7 +154,7 @@ final class ImportModel: Identifiable, LibrarySession {
             notice = ImportNotice(text: "진행 중인 작업이 끝나면 다시 시도해 주세요.", isError: true)
             return false
         }
-        stage = .running; notice = nil
+        stage = .running; notice = nil; running = Set(names)
         for name in names { update(name) { $0.phase = .waiting; $0.progress = nil } }
         operation = Task {
             await DownloadDiagnostics.shared.run(title: "\(Self.title(mode, pack: nil)) · \(names.count == 1 ? names[0] : "\(names.count)팩")") {
@@ -161,7 +166,11 @@ final class ImportModel: Identifiable, LibrarySession {
         return true
     }
 
-    func cancel() { operation?.cancel() }
+    func cancel() {
+        guard busy else { return }
+        isStopping = true
+        operation?.cancel()
+    }
 
     /// A pack deleted on another device must not come back from this download.
     func cancelIfImporting(packIDs: Set<String>) {
@@ -193,7 +202,10 @@ final class ImportModel: Identifiable, LibrarySession {
         await GalleryPreviewStore.shared.cancelForForegroundWork()
         let kind: BackgroundWork.Kind = mode == .install ? .download : mode == .update ? .update : .restoreOriginal
         let title = Self.title(mode, pack: names.count == 1 ? item(names[0])?.title : nil)
-        backgroundID = await BackgroundWork.shared.begin(kind: kind, title: title, work: .session(self)) { [weak self] in self?.cancel() }
+        // Stopped before it began: the rest only cleans up, and the system need not grant time for that.
+        if !Task.isCancelled {
+            backgroundID = await BackgroundWork.shared.begin(kind: kind, title: title, work: .session(self)) { [weak self] in self?.cancel() }
+        }
         report()
         let origin = client.configuration.origin
         let known = await Self.installedNames()
@@ -223,7 +235,7 @@ final class ImportModel: Identifiable, LibrarySession {
         // Packs the user already arranged keep their place; only new ones take the order of this list.
         if mode == .install { try? await writer.orderImported(ids: names.filter { !known.contains($0) }.map(StickerLink.libraryID)) }
         // Stopping a run that has already finished every pack changes nothing.
-        await finish(origin: origin, cancelled: Task.isCancelled && !pending.isEmpty, downloaded: downloaded)
+        await finish(origin: origin, cancelled: Task.isCancelled && pending.contains { running.contains($0.name) }, downloaded: downloaded)
     }
 
     private func process(_ name: String, client: WorkerClient, coordinator: ImportCoordinator, stickerIDs: Set<String>?) async throws -> Set<String> {
@@ -292,11 +304,12 @@ final class ImportModel: Identifiable, LibrarySession {
     }
 
     private func finish(origin: URL, cancelled: Bool, downloaded: Set<String>) async {
-        let remaining = pending
-        let succeeded = remaining.isEmpty && !items.contains { $0.phase.isUnavailable }
+        let packs = items.filter { running.contains($0.name) }
+        let unfinished = packs.filter { !$0.phase.isComplete }
+        let succeeded = unfinished.isEmpty
         // Links that cannot succeed later are not offered again; the pack page still offers a retry.
-        let worthRetrying = remaining.filter { item in
-            item.phase == .stopped || item.failures.isEmpty || item.failures.contains(where: \.isRecoverable)
+        let worthRetrying = unfinished.filter { item in
+            !item.phase.isUnavailable && (item.phase == .stopped || item.failures.isEmpty || item.failures.contains(where: \.isRecoverable))
         }
         try? await drafts.finish(remaining: worthRetrying.map(\.link), mode: mode, origin: origin)
         stage = .finished
@@ -308,13 +321,10 @@ final class ImportModel: Identifiable, LibrarySession {
             activity.optimizationSuggestion = OptimizationRequest(stickerIDs: downloaded)
         }
         report(finalized: succeeded)
-        let detail = succeeded ? summaryOfSuccess : "\(remaining.count)팩을 끝내지 못했어요. 앱에서 다시 시도할 수 있어요."
+        let detail = !succeeded ? "\(unfinished.count)팩을 끝내지 못했어요. 앱에서 다시 시도할 수 있어요."
+            : packs.count == 1 ? "\(packs[0].title) \(packs[0].phase.text)" : "\(packs.count)팩을 모두 마쳤어요."
         BackgroundWork.shared.end(id: backgroundID, success: succeeded, detail: detail, cancelled: cancelled)
-        backgroundID = nil
-    }
-
-    private var summaryOfSuccess: String {
-        items.count == 1 ? "\(items[0].title) \(items[0].phase.text)" : "\(items.count)팩을 모두 마쳤어요."
+        backgroundID = nil; running = []; isStopping = false
     }
 
     private func report(finalized: Bool = false) {
